@@ -1,0 +1,38 @@
+[
+  {
+    "rank": "terburuk",
+    "image_id": "ISIC_0030835",
+    "dx": "bkl",
+    "otsu_dice": 0.0,
+    "otsu_iou": 0.0,
+    "normal_dice": 0.009304756926293779,
+    "normal_iou": 0.004674124258179717,
+    "reverse_dice": 0.0,
+    "reverse_iou": 0.0,
+    "figure_file": "fig_4_7_sampel_terburuk.png"
+  },
+  {
+    "rank": "median",
+    "image_id": "ISIC_0025219",
+    "dx": "mel",
+    "otsu_dice": 0.7451944123850838,
+    "otsu_iou": 0.5938724052078213,
+    "normal_dice": 0.9559814771772362,
+    "normal_iou": 0.9156748240371277,
+    "reverse_dice": 0.9718555551559184,
+    "reverse_iou": 0.9452519634080215,
+    "figure_file": "fig_4_8_sampel_median.png"
+  },
+  {
+    "rank": "terbaik",
+    "image_id": "ISIC_0032526",
+    "dx": "mel",
+    "otsu_dice": 0.9432886115444618,
+    "otsu_iou": 0.8926643753912293,
+    "normal_dice": 0.9936873901192906,
+    "normal_iou": 0.9874539783786319,
+    "reverse_dice": 0.9923706791463248,
+    "reverse_iou": 0.9848568899380348,
+    "figure_file": "fig_4_9_sampel_terbaik.png"
+  }
+]

@@ -1,0 +1,26 @@
+# Virtual environment & Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Raw dataset (3+ GB; unduh dari Kaggle nightfury007/ham10000-isic2018-raw)
+data/
+
+# Large local caches & archive zips
+*.zip
+*.dat
+*.npy
+outputs_128x128_archive/
+
+# Jupyter / IDE / OS / Office temp files
+.ipynb_checkpoints/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+~$*.docx
+~$*.pptx
+~$*.xlsx

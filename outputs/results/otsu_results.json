@@ -1,0 +1,83 @@
+{
+  "scenario": "otsu",
+  "resolution": "450x600",
+  "n_test_images": 1017,
+  "overall": {
+    "mean_iou": 0.5729006259880184,
+    "mean_dice": 0.6899752874644626,
+    "mean_precision": 0.7706918674804326,
+    "mean_recall": 0.6924781666737767,
+    "mean_pixel_accuracy": 0.8524840380203212
+  },
+  "per_lesion": {
+    "mean_iou": 0.6015281326115701,
+    "mean_dice": 0.7186161992934741,
+    "mean_precision": 0.8064057037790674,
+    "mean_recall": 0.705331537065524,
+    "mean_pixel_accuracy": 0.8620163139802007,
+    "n_lesions": 747
+  },
+  "per_dx": {
+    "akiec": {
+      "count": 31,
+      "mean_iou": 0.35644818237551446,
+      "mean_dice": 0.4915379719884213,
+      "mean_precision": 0.5248039477699288,
+      "mean_recall": 0.5369318450607256,
+      "mean_pixel_accuracy": 0.7095616487455196
+    },
+    "bcc": {
+      "count": 60,
+      "mean_iou": 0.3164984343168858,
+      "mean_dice": 0.4462247571270216,
+      "mean_precision": 0.46804384298822016,
+      "mean_recall": 0.5258469941427082,
+      "mean_pixel_accuracy": 0.7240919135802468
+    },
+    "bkl": {
+      "count": 104,
+      "mean_iou": 0.43206018592326206,
+      "mean_dice": 0.547687406841273,
+      "mean_precision": 0.5946104102040655,
+      "mean_recall": 0.6093399145851118,
+      "mean_pixel_accuracy": 0.7435864672364672
+    },
+    "df": {
+      "count": 12,
+      "mean_iou": 0.603511497354461,
+      "mean_dice": 0.742118778704616,
+      "mean_precision": 0.8112054085922683,
+      "mean_recall": 0.7482869218054874,
+      "mean_pixel_accuracy": 0.8450703703703705
+    },
+    "mel": {
+      "count": 111,
+      "mean_iou": 0.5301251746852773,
+      "mean_dice": 0.6576383569179627,
+      "mean_precision": 0.7694414308261417,
+      "mean_recall": 0.6395628846169944,
+      "mean_pixel_accuracy": 0.8103004671338004
+    },
+    "nv": {
+      "count": 684,
+      "mean_iou": 0.633650028760264,
+      "mean_dice": 0.7477159140636009,
+      "mean_precision": 0.8377678162809065,
+      "mean_recall": 0.7311423666380295,
+      "mean_pixel_accuracy": 0.8938148960363873
+    },
+    "vasc": {
+      "count": 15,
+      "mean_iou": 0.5442150367200883,
+      "mean_dice": 0.626216419916758,
+      "mean_precision": 0.6284629030178083,
+      "mean_recall": 0.8407290340246718,
+      "mean_pixel_accuracy": 0.849850864197531
+    }
+  },
+  "benchmark_n": 100,
+  "benchmark_warmup": 20,
+  "median_end_to_end_ms": 3.4555135000005066,
+  "mean_end_to_end_ms": 3.469105089999971,
+  "device": "CPU"
+}

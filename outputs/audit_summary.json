@@ -1,0 +1,104 @@
+{
+  "resolution": "450x600 (native, no resize)",
+  "total_images_folder": 10015,
+  "total_masks_folder": 10015,
+  "paired_by_id": 10015,
+  "passed_audit": 10015,
+  "failed_audit": 0,
+  "mask_format_counts": {
+    "ok_1ch": 9613,
+    "ok_3ch_indexed_gray": 402
+  },
+  "zero_percentile_range": 0,
+  "flagged_full_mask_ids": [
+    "ISIC_0026042",
+    "ISIC_0029819"
+  ],
+  "flagged_empty_mask_ids": [],
+  "duplicate_hash_records": 4,
+  "duplicate_hash_groups": 2,
+  "missing_lesion_id": 0,
+  "unique_lesion_id": 7470,
+  "unique_group_id": 7470,
+  "leakage_check": {
+    "image_id": 0,
+    "lesion_id": 0,
+    "group_id": 0,
+    "img_hash": 0
+  },
+  "split_summary": {
+    "train": {
+      "images": 8007,
+      "lesions": 5976,
+      "groups": 5976,
+      "pct_images": 79.95
+    },
+    "val": {
+      "images": 991,
+      "lesions": 747,
+      "groups": 747,
+      "pct_images": 9.9
+    },
+    "test": {
+      "images": 1017,
+      "lesions": 747,
+      "groups": 747,
+      "pct_images": 10.15
+    }
+  },
+  "dx_distribution": {
+    "train": {
+      "akiec": 266,
+      "bcc": 412,
+      "bkl": 878,
+      "df": 95,
+      "mel": 902,
+      "nv": 5338,
+      "vasc": 116
+    },
+    "val": {
+      "akiec": 30,
+      "bcc": 42,
+      "bkl": 117,
+      "df": 8,
+      "mel": 100,
+      "nv": 683,
+      "vasc": 11
+    },
+    "test": {
+      "akiec": 31,
+      "bcc": 60,
+      "bkl": 104,
+      "df": 12,
+      "mel": 111,
+      "nv": 684,
+      "vasc": 15
+    }
+  },
+  "first_three_samples": [
+    {
+      "image_id": "ISIC_0024306",
+      "p2": 55.0,
+      "p98": 175.0,
+      "otsu_thresh": 153.0,
+      "gt_pixels": 92549,
+      "otsu_pixels": 56467
+    },
+    {
+      "image_id": "ISIC_0024307",
+      "p2": 99.0,
+      "p98": 174.0,
+      "otsu_thresh": 143.0,
+      "gt_pixels": 112543,
+      "otsu_pixels": 53966
+    },
+    {
+      "image_id": "ISIC_0024308",
+      "p2": 49.0,
+      "p98": 204.0,
+      "otsu_thresh": 137.0,
+      "gt_pixels": 99901,
+      "otsu_pixels": 80454
+    }
+  ]
+}
