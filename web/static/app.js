@@ -658,25 +658,25 @@ function updatePostSegAnalysisCard() {
   const rgba = offRgbCtx.getImageData(0, 0, w, h).data;
   const { vec, palette, geom } = extractLesionFeaturesJS(rgba, state.raw.curNormMask, w, h);
 
-  // 1. Update ABCD cards with clear layperson Indonesian labels
+  // 1. Update ABCD cards (clean & concise)
   const asym = vec[2];
   const asymLbl = asym < 0.10 ? "Simetris" : asym < 0.18 ? "Cukup Asimetris" : "Asimetris";
   $("#abcd-a-val").textContent = asymLbl;
-  $("#abcd-a-sub").textContent = `Indeks ${fmtId(asym, 3)} (0 = simetris penuh)`;
+  $("#abcd-a-sub").textContent = `Indeks ${fmtId(asym, 3)}`;
 
   const comp = vec[6];
-  const borderLbl = comp >= 0.72 ? "Tepi Rata / Teratur" : comp >= 0.48 ? "Cukup Berliku" : "Tepi Tidak Beraturan";
+  const borderLbl = comp >= 0.72 ? "Rata / Teratur" : comp >= 0.48 ? "Cukup Berliku" : "Tidak Beraturan";
   $("#abcd-b-val").textContent = borderLbl;
-  $("#abcd-b-sub").textContent = `Compactness ${fmtId(comp, 2)} · Rasio ${fmtId(vec[8], 2)}×`;
+  $("#abcd-b-sub").textContent = `Compactness ${fmtId(comp, 2)}`;
 
   const nCol = Math.round(vec[33]);
   const colSpread = vec[30];
-  const colorLbl = nCol <= 2 && colSpread < 0.16 ? "Warna Seragam" : nCol >= 3 || colSpread >= 0.22 ? "Multi-Warna" : "Variasi Sedang";
-  $("#abcd-c-val").textContent = `${colorLbl} (${nCol} nada)`;
-  $("#abcd-c-sub").textContent = `Sebaran K-Means ${fmtId(colSpread, 3)}`;
+  const colorLbl = nCol <= 2 && colSpread < 0.16 ? "Seragam" : nCol >= 3 || colSpread >= 0.22 ? "Multi-Warna" : "Sedang";
+  $("#abcd-c-val").textContent = `${colorLbl} (${nCol})`;
+  $("#abcd-c-sub").textContent = `Sebaran ${fmtId(colSpread, 3)}`;
 
-  $("#abcd-d-val").textContent = `${geom.areaPct.toFixed(1)}% area citra`;
-  $("#abcd-d-sub").textContent = `Kotak ${geom.bboxW} × ${geom.bboxH} px`;
+  $("#abcd-d-val").textContent = `${geom.areaPct.toFixed(1)}%`;
+  $("#abcd-d-sub").textContent = `${geom.bboxW} × ${geom.bboxH} px`;
 
   // 2. Render K-Means 4-color dominant lesion palette
   $("#kmeans-ribbon").innerHTML = palette
@@ -685,11 +685,11 @@ function updatePostSegAnalysisCard() {
   $("#kmeans-swatches").innerHTML = palette
     .map((p) => `<span class="km-swatch"><i class="km-dot" style="background:${p.hex}"></i>${p.hex.toUpperCase()} · ${p.pct}%</span>`)
     .join("");
-  $("#kmeans-note").textContent = `${geom.areaPx.toLocaleString("id-ID")} piksel di dalam mask U-Net`;
+  $("#kmeans-note").textContent = `${geom.areaPx.toLocaleString("id-ID")} px`;
 
   // 3. Evaluate Risk Binary + 7-Class Top-3 + K-Means Cluster (Tabular MLP < 0.1 ms)
   if (!state.classifiers) {
-    $("#risk-label").textContent = "Memuat model klasifikasi…";
+    $("#risk-label").textContent = "Memuat…";
     return;
   }
   const clf = state.classifiers;
@@ -698,20 +698,19 @@ function updatePostSegAnalysisCard() {
   const thr = clf.binary_risk.threshold || 0.5;
   const isHigh = riskP >= thr;
 
+  const mcProbs = evalTabularMlpJS(clf.multiclass_dx, vec);
+  const ranked = clf.multiclass_dx.classes
+    .map((code, idx) => ({ code, prob: mcProbs[idx], info: DX_INFO[code] || { name: code, short: code, risk: false } }))
+    .sort((a, b) => b.prob - a.prob)
+    .slice(0, 3);
+
   const rBanner = $("#risk-banner");
   rBanner.classList.toggle("high", isHigh);
   rBanner.classList.toggle("low", !isHigh);
-  $("#risk-label").textContent = isHigh
-    ? "Perlu Evaluasi Dokter (Curiga Risiko Tinggi)"
-    : "Risiko Visual Rendah (Cenderung Jinak)";
+  $("#risk-label").textContent = isHigh ? "Curiga Risiko Tinggi" : "Risiko Rendah";
+  $("#risk-top1").textContent = `Mirip: ${ranked[0].info.short} (${(ranked[0].prob * 100).toFixed(0)}%)`;
   $("#risk-pct").textContent = `${(riskP * 100).toFixed(1)}%`;
   $("#risk-bar").style.width = `${Math.min(100, Math.max(3, riskP * 100)).toFixed(1)}%`;
-
-  const mcProbs = evalTabularMlpJS(clf.multiclass_dx, vec);
-  const ranked = clf.multiclass_dx.classes
-    .map((code, idx) => ({ code, prob: mcProbs[idx], info: DX_INFO[code] || { name: code, risk: false } }))
-    .sort((a, b) => b.prob - a.prob)
-    .slice(0, 3);
 
   $("#top3-dx-list").innerHTML = ranked.map((r, i) => `
     <div class="top3-row rank-${i + 1}${r.info.risk ? " is-risk" : ""}">
@@ -722,7 +721,8 @@ function updatePostSegAnalysisCard() {
   `).join("");
 
   const cl = evalClusterK4JS(clf, vec);
-  $("#cluster-label").textContent = `${cl.label} (riwayat risiko klaster: ${cl.riskPct}%)`;
+  $("#cluster-label").textContent = `${cl.label} (${cl.riskPct}%)`;
+  $("#badge-abcd").textContent = `${nCol} warna · K${cl.id + 1}`;
 }
 
 function schedulePostSegUpdate(immediate = false) {
@@ -999,8 +999,8 @@ function drawActiveViewport() {
     drawCrosshair(ctx, w, h, state.hoverXY);
 
     $("#wipe-line").style.left = `${state.wipePct}%`;
-    $("#tag-left").textContent = state.leftLayer === "rgb" ? `RGB Asli (${w}×${h})` : `${layerNames[state.leftLayer]} · ${styleNames[state.style]}`;
-    $("#tag-right").textContent = state.rightLayer === "rgb" ? `RGB Asli (${w}×${h})` : `${layerNames[state.rightLayer]} · ${styleNames[state.style]}`;
+    $("#tag-left").textContent = state.leftLayer === "rgb" ? "RGB" : `${layerNames[state.leftLayer]} · ${styleNames[state.style]}`;
+    $("#tag-right").textContent = state.rightLayer === "rgb" ? "RGB" : `${layerNames[state.rightLayer]} · ${styleNames[state.style]}`;
   } else {
     [["gt", "#canvas-q-gt"], ["otsu", "#canvas-q-otsu"], ["normal", "#canvas-q-normal"], ["reverse", "#canvas-q-reverse"]].forEach(([k, sel]) => {
       const q = $(sel);
@@ -1043,12 +1043,11 @@ function updateSummaryTable(gt, otsu, norm, rev) {
     const sign = diffOtsu >= 0 ? "+" : "";
     const pctMatch = (bestDice * 100).toFixed(1).replace(".", ",");
     $("#verdict-banner").innerHTML =
-      `Batas lesi <strong>${bestModel}</strong> cocok <strong>${pctMatch}%</strong> terhadap acuan dermatolog ` +
-      `(Dice <strong>${fmtId(bestDice, 3)}</strong>, selisih <strong>${sign}${fmtId(diffOtsu, 3)}</strong> dari Otsu).`;
+      `<strong>${bestModel}</strong> cocok <strong>${pctMatch}%</strong> (selisih <strong>${sign}${fmtId(diffOtsu, 3)}</strong> dari Otsu).`;
   } else {
     const extra = state.data.note ? ` ${state.data.note}` : "";
     $("#verdict-banner").innerHTML =
-      `Segmentasi selesai (${state.raw.w}×${state.raw.h}). U-Net Normal menandai <strong>${mN.areaPct.toFixed(1)}%</strong> area citra sebagai lesi — lihat profil ABCD &amp; indikasi risiko di bawah.${extra}`;
+      `Area terdeteksi: <strong>${mN.areaPct.toFixed(1)}%</strong> (${state.raw.w}×${state.raw.h}).${extra}`;
   }
 
   $("#q-stat-gt").textContent = state.data.has_ground_truth ? `Area ${state.data.gt_area_pct}%` : "RGB Asli";
@@ -1351,17 +1350,7 @@ function renderDumbbellDx(summary) {
 
 // ---- DUAL-MODE DATA LOADERS (FASTAPI LOCAL OR VERCEL STATIC + ONNX) ----
 async function loadHealth() {
-  if (IS_STATIC) {
-    $("#device-text").textContent = "Statis Instan · 1.017 Citra";
-    return;
-  }
-  try {
-    const r = await fetch("/api/health");
-    const d = await r.json();
-    $("#device-text").textContent = d.cuda ? "GPU CUDA · 600×450" : "CPU · 600×450";
-  } catch {
-    $("#device-text").textContent = "Offline";
-  }
+  // Header kept minimal; no hardware chip to update
 }
 
 async function loadSamples(keepLimit = false) {
@@ -1382,9 +1371,9 @@ async function loadSamples(keepLimit = false) {
       }
 
       const totalCount = allItems.length;
-      $("#btn-toggle-gallery").innerHTML = `Galeri ${totalCount.toLocaleString("id-ID")} Citra <span class="arrow">▾</span>`;
+      $("#btn-toggle-gallery").innerHTML = `Galeri ${totalCount.toLocaleString("id-ID")} <span class="arrow">▾</span>`;
       const lbl = document.querySelector("#gallery-drawer .sheet-label");
-      if (lbl) lbl.textContent = `Pilih dari ${totalCount.toLocaleString("id-ID")} Citra Uji HAM10000 (Instan · 3 Seed)`;
+      if (lbl) lbl.textContent = `Galeri Uji (${totalCount.toLocaleString("id-ID")})`;
 
       const dxCounts = {};
       allItems.forEach((it) => { dxCounts[it.dx] = (dxCounts[it.dx] || 0) + 1; });
@@ -1515,18 +1504,14 @@ function applyLoadedSampleToUI(d, w, h, rgbImg, rawObj, pipeSrcsOrBuilder) {
 
   $("#active-title").textContent = d.meta.image_id;
   $("#active-dx").textContent = d.meta.dx;
-  const dxInf = DX_INFO[d.meta.dx] || { name: d.meta.dx, risk: null };
-  const riskTag = dxInf.risk === true ? " · Kelompok Risiko Tinggi (Data Uji)" : dxInf.risk === false ? " · Kelompok Jinak (Data Uji)" : "";
-  $("#active-dx-full").textContent = `${dxInf.name}${riskTag}`;
-  $("#quick-facts").innerHTML = `
-    <span>Resolusi<strong>${w} × ${h}</strong></span>
-    <span>Ambang Otsu<strong>T = ${d.preprocessing.otsu_thresh}</strong></span>
-    <span>Luas Lesi GT<strong>${d.has_ground_truth ? d.gt_area_pct + "%" : "N/A"}</strong></span>
-  `;
+  const dxInf = DX_INFO[d.meta.dx] || { name: d.meta.dx, short: d.meta.dx, risk: null };
+  $("#active-dx-full").textContent = dxInf.name;
   $("#dossier-meta").innerHTML = `
+    <span>Resolusi<strong>${w}×${h}</strong></span>
+    <span>Otsu<strong>T=${d.preprocessing.otsu_thresh}</strong></span>
+    <span>Luas GT<strong>${d.has_ground_truth ? d.gt_area_pct + "%" : "N/A"}</strong></span>
     <span>Lesion<strong>${d.meta.lesion_id}</strong></span>
-    <span>Subset<strong>${d.meta.subset}</strong></span>
-    <span>P2–P98<strong>${fmtId(d.preprocessing.p2, 1)}–${fmtId(d.preprocessing.p98, 0)}</strong></span>
+    <span>P2–P98<strong>${fmtId(d.preprocessing.p2, 0)}–${fmtId(d.preprocessing.p98, 0)}</strong></span>
     <span>Seed<strong>${d.seed}</strong></span>
   `;
 
@@ -2030,7 +2015,7 @@ $$("#drawer-triggers .opt-pill").forEach((btn) => {
     const next = state.openDrawer === key ? null : key;
     state.openDrawer = next;
     $$("#drawer-triggers .opt-pill").forEach((b) => b.classList.toggle("open", b.dataset.drawer === next));
-    ["calib", "layers", "export"].forEach((k) => {
+    ["analysis", "calib", "layers", "export"].forEach((k) => {
       $(`#drawer-${k}`).classList.toggle("hidden", k !== next);
     });
   });
@@ -2047,8 +2032,8 @@ $("#btn-toggle-gallery").addEventListener("click", () => {
 $("#btn-toggle-hist").addEventListener("click", () => {
   const isOpen = $("#hist-drawer").classList.toggle("hidden") === false;
   $("#btn-toggle-hist").classList.toggle("open", isOpen);
-  if (isOpen && $("#hist-hover-readout").textContent === "Klik untuk buka") {
-    $("#hist-hover-readout").textContent = "Arahkan kursor ke batang";
+  if (isOpen && $("#hist-hover-readout").textContent === "Buka") {
+    $("#hist-hover-readout").textContent = "Arahkan kursor";
   }
 });
 
@@ -2105,7 +2090,7 @@ $("#btn-toggle-probe").addEventListener("click", () => {
   state.probe = !state.probe;
   const btn = $("#btn-toggle-probe");
   btn.classList.toggle("active", state.probe);
-  btn.textContent = state.probe ? "Inspeksi Piksel: Aktif" : "Inspeksi Piksel: Mati";
+  btn.textContent = state.probe ? "Piksel: Aktif" : "Piksel: Mati";
   $("#probe-strip").classList.toggle("hidden", !state.probe);
   drawActiveViewport();
 });
