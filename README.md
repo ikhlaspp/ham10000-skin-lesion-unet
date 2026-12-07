@@ -1,7 +1,8 @@
 # Segmentasi Lesi Kulit HAM10000 — U-Net Normal vs U-Net Reverse (Resolusi Asli 600 × 450, Tanpa Resize)
 
 **Mata Kuliah:** Pengolahan Citra Digital  
-**Program Studi Informatika — Fakultas Ilmu Komputer — UPN "Veteran" Jawa Timur (2026)**
+**Program Studi Informatika — Fakultas Ilmu Komputer — UPN "Veteran" Jawa Timur (2026)**  
+**Demo Web Live:** [dermascope-unet.vercel.app](https://dermascope-unet.vercel.app)
 
 **Penyusun:**
 1. Ikhlas Putra Pambagyo (`23081010024`)
@@ -87,11 +88,10 @@ Proyek ini membandingkan **Threshold Otsu**, **U-Net Normal** (`1.940.817` param
 
 Repositori ini telah dilengkapi `vercel.json` dan folder `dist/` siap tayang sehingga dapat di-deploy **100% gratis di Vercel Hobby (Free)** tanpa backend Python:
 
-- **Seluruh `1.017` Citra Uji HAM10000 (Arsitektur Hybrid, Resolusi Asli `600 × 450`):**
-  - 4 preset utama (*Terburuk, Median, Terbaik, Praproses*) diprakomputasi penuh pada semua 3 seed (`42, 123, 2026`) sehingga tampil instan saat dibuka.
-  - Seluruh `1.017` citra uji (`dist/data/img/`) beserta *ground truth* aslinya (`dist/data/gt/`) tersedia di galeri penuh (`nv 684`, `mel 111`, `bkl 104`, `bcc 60`, `akiec 31`, `vasc 15`, `df 12`) dan diproses langsung di browser lewat praproses PCD JavaScript + **ONNX Runtime Web** (`unet_normal_seed42.onnx` & `unet_reverse_seed42.onnx`).
-- **Tab Hasil Riset** memuat data penuh evaluasi 1.017 citra uji, kurva 50 epoch interaktif, dan grafik 7 kategori diagnosis dari `dist/data/summary.json`.
-- **Unggah Citra Mandiri (`+ Unggah Citra`)** tetap berfungsi langsung di browser pengguna (tanpa server) melalui praproses PCD JavaScript + **ONNX Runtime Web** (`dist/models/unet_normal_seed42.onnx` & `unet_reverse_seed42.onnx`).
+- **Seluruh `1.017` Citra Uji HAM10000 Instan (`< 50 ms`, 3 Seed, Resolusi Asli `600 × 450`):**
+  - Seluruh `1.017` citra uji (`nv 684`, `mel 111`, `bkl 104`, `bcc 60`, `akiec 31`, `vasc 15`, `df 12`) diprakomputasi pada semua **3 seed (`42, 123, 2026`) × 2 arsitektur** ke dalam 1 file atlas WebP grayscale terkompresi (`dist/data/pred/<id>.webp`, Q90, galat Mean Dice `0,00010` vs PyTorch) bersama RGB WebP (`dist/data/img/`) dan *ground truth* PNG (`dist/data/gt/`).
+  - Klik citra mana pun, **Acak Sampel**, maupun ganti seed langsung tampil instan tanpa menunggu inferensi model.
+- **Unggah Citra Mandiri (`+ Unggah Citra`)** tetap berjalan langsung di browser melalui praproses PCD JavaScript + **ONNX Runtime Web** (`dist/models/unet_normal_seed42.onnx` & `unet_reverse_seed42.onnx`) dengan tampilan progresif (U-Net Normal tampil duluan).
 
 ### Langkah Deploy ke Vercel
 1. Push repositori ini ke GitHub (pastikan folder `dist/` dan `vercel.json` ikut ter-commit).

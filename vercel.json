@@ -14,7 +14,7 @@
       ]
     },
     {
-      "source": "/data/(img|gt)/(.*)",
+      "source": "/data/(img|gt|pred)/(.*)",
       "headers": [
         {
           "key": "Cache-Control",
