@@ -35,6 +35,12 @@
   <main class="page-shell">
     <!-- ==================== VIEW 1: UJI SEGMENTASI ==================== -->
     <section id="tab-viewport" class="view-section active">
+      <!-- Plain-Indonesian Purpose Strip (Clarity for Non-Technical Visitors) -->
+      <div class="purpose-strip">
+        <span class="purpose-tag">CARA KERJA</span>
+        <p><strong>DermaScope</strong> memisahkan batas lesi kulit secara otomatis (<strong>U-Net Normal 600×450</strong>), mengekstrak ciri <strong>ABCD &amp; palet warna K-Means</strong>, lalu memetakan <strong>indikasi risiko &amp; kemiripan visual 7 kategori</strong> — untuk riset &amp; edukasi PCD, bukan diagnosis dokter.</p>
+      </div>
+
       <!-- Row 1: Calm Specimen Selector Strip -->
       <div class="specimen-bar">
         <div class="specimen-presets" id="preset-grid"></div>
@@ -142,6 +148,7 @@
             <div>
               <div class="eyebrow">SPESIMEN AKTIF</div>
               <h1 class="specimen-id" id="active-title">Memuat…</h1>
+              <div class="specimen-sub" id="active-dx-full">Memuat kategori diagnosis…</div>
             </div>
             <span class="dx-pill" id="active-dx">—</span>
           </div>
@@ -206,6 +213,74 @@
           </div>
         </aside>
       </div>
+
+      <!-- Row 2.5: Layperson-Friendly Post-Segmentation Analysis (ABCD + K-Means Color + Risk + Top-3) -->
+      <section class="analysis-card" id="analysis-card">
+        <div class="analysis-2col">
+          <!-- LEFT: Visual Risk Indication + Top-3 Category Similarity + K-Means Cluster -->
+          <div class="analysis-col">
+            <div class="eyebrow">ANALISIS PASCA-SEGMENTASI · FITUR MASK U-NET NORMAL</div>
+            <div class="risk-banner low" id="risk-banner">
+              <div class="risk-top">
+                <div>
+                  <div class="risk-kicker">Indikasi Risiko Visual (Biner)</div>
+                  <strong class="risk-label" id="risk-label">Menghitung…</strong>
+                </div>
+                <span class="risk-score" id="risk-pct">—</span>
+              </div>
+              <div class="risk-track"><span id="risk-bar"></span></div>
+            </div>
+
+            <div class="sub-block-head">
+              <span>Top-3 Kemiripan Visual Kategori (7 Kelas)</span>
+              <span class="muted">Tabular MLP · 46 Fitur PCD</span>
+            </div>
+            <div class="top3-list" id="top3-dx-list"></div>
+
+            <div class="cluster-pill-row" id="cluster-chip">
+              <span class="cluster-tag">KLASTER K-MEANS</span>
+              <strong id="cluster-label">Menghitung klaster morfologi…</strong>
+            </div>
+            <p class="med-disclaimer">
+              Catatan: Hasil ini adalah analisis fitur visual pengolahan citra digital untuk edukasi &amp; riset, <strong>bukan diagnosis medis</strong>. Konsultasikan lesi mencurigakan ke dokter spesialis kulit.
+            </p>
+          </div>
+
+          <!-- RIGHT: ABCD Dermatoscopy Profile + K-Means 4-Color Palette -->
+          <div class="analysis-col">
+            <div class="eyebrow">PROFIL CIRI LESI (ATURAN ABCD &amp; K-MEANS WARNA)</div>
+            <div class="abcd-grid">
+              <div class="abcd-tile">
+                <div class="abcd-head"><b>A</b><span>Asimetri Bentuk</span></div>
+                <strong class="abcd-val" id="abcd-a-val">—</strong>
+                <div class="abcd-sub" id="abcd-a-sub">Keseimbangan bentuk lesi</div>
+              </div>
+              <div class="abcd-tile">
+                <div class="abcd-head"><b>B</b><span>Keteraturan Tepi</span></div>
+                <strong class="abcd-val" id="abcd-b-val">—</strong>
+                <div class="abcd-sub" id="abcd-b-sub">Compactness kontur mask</div>
+              </div>
+              <div class="abcd-tile">
+                <div class="abcd-head"><b>C</b><span>Variasi Warna</span></div>
+                <strong class="abcd-val" id="abcd-c-val">—</strong>
+                <div class="abcd-sub" id="abcd-c-sub">Sebaran warna di dalam lesi</div>
+              </div>
+              <div class="abcd-tile">
+                <div class="abcd-head"><b>D</b><span>Proporsi &amp; Ukuran</span></div>
+                <strong class="abcd-val" id="abcd-d-val">—</strong>
+                <div class="abcd-sub" id="abcd-d-sub">Dimensi area tersegmentasi</div>
+              </div>
+            </div>
+
+            <div class="sub-block-head" style="margin-top: 12px;">
+              <span>Palet Warna Dominan Lesi (K-Means 4 Klaster)</span>
+              <span class="muted" id="kmeans-note">Hanya piksel di dalam mask</span>
+            </div>
+            <div class="kmeans-ribbon" id="kmeans-ribbon"></div>
+            <div class="kmeans-swatches" id="kmeans-swatches"></div>
+          </div>
+        </div>
+      </section>
 
       <!-- Row 3: Unified Simple Expandable Option Groups (1 Click Open/Close) -->
       <div class="options-bar">
@@ -415,6 +490,7 @@
           <button class="seg-btn active" data-bpanel="tables">Ringkasan Tabel</button>
           <button class="seg-btn" data-bpanel="curves">Kurva 50 Epoch</button>
           <button class="seg-btn" data-bpanel="dx">7 Kelas Diagnosis</button>
+          <button class="seg-btn" data-bpanel="postseg">Klasifikasi &amp; Klaster</button>
         </div>
       </div>
 
@@ -498,6 +574,76 @@
             </div>
           </div>
           <div id="dumbbell-dx-svg"></div>
+        </div>
+      </div>
+
+      <!-- Sub-panel D: Post-Segmentation Classification & K-Means Clustering -->
+      <div class="bench-panel" id="bpanel-postseg">
+        <div class="postseg-summary-strip" id="postseg-highlights"></div>
+
+        <div class="bench-2col" style="margin-bottom: 18px;">
+          <div class="paper-card">
+            <div class="eyebrow">KLASIFIKASI PASCA-SEGMENTASI · 46 FITUR PCD (0 RETRAIN U-NET)</div>
+            <h2 class="card-h">Risiko Biner &amp; Ablasi Mask Otsu vs U-Net Normal</h2>
+            <div class="tbl-scroll">
+              <table class="clean-table">
+                <thead>
+                  <tr>
+                    <th>Model / Sumber Mask</th>
+                    <th class="num">ROC-AUC</th>
+                    <th class="num">Bal. Acc</th>
+                    <th class="num">Sens.</th>
+                    <th class="num">Spes.</th>
+                    <th class="num">F1</th>
+                  </tr>
+                </thead>
+                <tbody id="postseg-bin-tbody"></tbody>
+              </table>
+            </div>
+
+            <h2 class="card-h" style="margin-top: 18px;">Klasifikasi 7 Kategori Diagnosis (dx)</h2>
+            <div class="tbl-scroll">
+              <table class="clean-table">
+                <thead>
+                  <tr>
+                    <th>Model / Sumber Mask</th>
+                    <th class="num">Top-1</th>
+                    <th class="num">Top-3</th>
+                    <th class="num">Bal. Acc</th>
+                    <th class="num">Macro-F1</th>
+                  </tr>
+                </thead>
+                <tbody id="postseg-mc-tbody"></tbody>
+              </table>
+            </div>
+            <p class="table-footnote">Dilatih ketat pada 8.007 citra latih (`manifest_split.csv`, 0 kebocoran `lesion_id`) dan diuji pada 1.017 citra uji terkunci. Mask U-Net Normal terbukti menaikkan Macro-F1 +0,0891 (+20,9% relatif) dibanding mask Otsu.</p>
+          </div>
+
+          <div class="paper-card">
+            <div class="eyebrow">UNSUPERVISED K-MEANS (K = 4) · 1.017 CITRA UJI</div>
+            <h2 class="card-h">Klaster Morfologi–Warna &amp; Peta 2D PCA</h2>
+            <div id="pca-cluster-svg"></div>
+            <div class="tbl-scroll" style="margin-top: 12px;">
+              <table class="clean-table">
+                <thead>
+                  <tr>
+                    <th>Fenotipe Klaster</th>
+                    <th class="num">n</th>
+                    <th class="num">Asim.</th>
+                    <th class="num">Tepi</th>
+                    <th class="num">% Risiko</th>
+                  </tr>
+                </thead>
+                <tbody id="cluster-prof-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="paper-card">
+          <div class="eyebrow">TABULAR MLP · 1.017 CITRA UJI TERKUNCI</div>
+          <h2 class="card-h">Matriks Kebingungan 7 Kategori Diagnosis (Baris = Asli, Kolom = Prediksi)</h2>
+          <div class="tbl-scroll" id="cm7-heatmap"></div>
         </div>
       </div>
     </section>

@@ -67,6 +67,19 @@ with open(RESULTS_DIR / "final_summary.json", "r", encoding="utf-8") as f:
 with open(RESULTS_DIR / "selected_visual_samples.json", "r", encoding="utf-8") as f:
     VISUAL_SAMPLES = json.load(f)
 
+POST_SEG_SUMMARY = None
+if (RESULTS_DIR / "post_seg_summary.json").exists():
+    with open(RESULTS_DIR / "post_seg_summary.json", "r", encoding="utf-8") as f:
+        POST_SEG_SUMMARY = json.load(f)
+
+POST_SEG_PCA_POINTS = []
+if (RESULTS_DIR / "post_seg_test_predictions.csv").exists():
+    _pdf = pd.read_csv(RESULTS_DIR / "post_seg_test_predictions.csv")
+    POST_SEG_PCA_POINTS = [
+        [round(float(r["pca_x"]), 2), round(float(r["pca_y"]), 2), int(r["cluster_k4"]), int(r["true_high_risk"]), str(r["dx"]), str(r["image_id"])]
+        for _, r in _pdf.iterrows()
+    ]
+
 
 def get_model(variant: str, seed: int) -> torch.nn.Module:
     key = (variant, seed)
@@ -173,8 +186,18 @@ def get_summary():
         "summary": FINAL_SUMMARY,
         "visual_samples": VISUAL_SAMPLES,
         "curves": TRAINING_CURVES,
+        "post_seg": POST_SEG_SUMMARY,
+        "pca_points": POST_SEG_PCA_POINTS,
         "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU",
     }
+
+
+@app.get("/api/classifiers")
+def get_classifiers():
+    p = RESULTS_DIR / "browser_classifiers.json"
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Model klasifikasi belum dibuat.")
+    return FileResponse(str(p), media_type="application/json")
 
 
 @app.get("/api/samples")

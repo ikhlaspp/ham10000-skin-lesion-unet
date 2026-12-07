@@ -30,6 +30,14 @@ Proyek ini membandingkan **Threshold Otsu**, **U-Net Normal** (`1.940.817` param
 
 **Kesimpulan:** **U-Net Normal** unggul konsisten di seluruh metrik dan seluruh 7 kategori diagnosis (`dx`), dengan parameter **1,91× lebih ringkas**, pelatihan **10,29× lebih cepat**, dan inferensi **1,95× lebih cepat**.
 
+### Analisis Pasca-Segmentasi (46 Fitur PCD, K-Means, & Klasifikasi — 0 Retrain U-Net)
+
+Memanfaatkan mask **U-Net Normal (seed 42, frozen)**, sistem mengekstrak **46 fitur PCD murni** (Asimetri, Geometri/Tepi *Cauchy-Crofton*, Warna RGB/HSV + **K-Means 4 warna dominan**, Kontras Kulit, dan Tekstur GLCM) pada split bebas kebocoran yang sama (`8.007` latih / `991` val / `1.017` uji):
+
+- **Klastering Morfologi–Warna K-Means (`K = 4`, Unsupervised):** Membentuk gradien risiko klinis alami dari **`1,7%`** (*Klaster 1: Simetris & Tepi Teratur*, `n=355`) → **`23,9%`** (*Klaster 2*) → **`30,6%`** (*Klaster 3*) → **`33,5%`** (*Klaster 4: Asimetris & Tepi Ireguler*, `n=245`).
+- **Klasifikasi Risiko Visual Biner (`Tabular MLP`):** Test **ROC-AUC `0,8902`**, Balanced Accuracy **`79,98%`** (Sensitivitas `80,69%`, Spesifisitas `79,26%`), unggul **`+0,0210` AUC** atas ablasi mask Otsu (`0,8692`).
+- **Klasifikasi 7 Kategori `dx` (`Tabular MLP`):** Test **Top-3 Accuracy `96,36%`**, Top-1 **`71,98%`**, Balanced Accuracy **`57,53%`**, **Macro-F1 `0,5150`** — melonjak **`+0,0891` (+20,9% relatif)** dibanding ablasi mask Otsu (`0,4259`). *(Analisis visual untuk edukasi & riset PCD, bukan pengganti diagnosis dokter.)*
+
 ---
 
 ## Struktur Proyek
@@ -44,7 +52,9 @@ Proyek ini membandingkan **Threshold Otsu**, **U-Net Normal** (`1.940.817` param
 │   ├── metrics.py                         # IoU, Dice, Precision, Recall, Pixel Accuracy
 │   ├── audit_and_split.py                 # Audit 10.015 pasangan & StratifiedGroupKFold 80:10:10
 │   ├── train_and_eval.py                  # Training 50 epoch x 3 seed & evaluasi akhir
-│   └── generate_figures.py                # Generator 11 figur laporan & presentasi (600x450)
+│   ├── lesion_features.py                 # Ekstraktor 46 fitur PCD murni (ABCD, K-Means warna, GLCM)
+│   ├── post_seg_analysis.py               # Klastering K-Means & klasifikasi pasca-segmentasi (0 retrain U-Net)
+│   └── generate_figures.py                # Generator 13 figur laporan & presentasi (600x450)
 ├── scripts/                               # Generator dokumen/notebook, build statis, & aset logo
 │   ├── build_final_report.py
 │   ├── build_presentation.py

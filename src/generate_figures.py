@@ -408,6 +408,108 @@ def generate_fig_4_10_per_dx(summary):
     plt.close()
 
 
+def generate_fig_4_11_klaster_kmeans():
+    ps_path = RESULTS_DIR / "post_seg_summary.json"
+    csv_path = RESULTS_DIR / "post_seg_test_predictions.csv"
+    if not ps_path.exists() or not csv_path.exists():
+        return
+    with open(ps_path, "r", encoding="utf-8") as f:
+        ps = json.load(f)
+    df = pd.read_csv(csv_path)
+    profs = ps["clustering"]["profiles"]
+    ev = ps["clustering"]["pca_explained_var"]
+    colors = ["#0D6E6E", "#2563EB", "#D97706", "#DC2626"]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.4, 4.3), gridspec_kw={"width_ratios": [1.12, 1.0]})
+
+    for i, p in enumerate(profs):
+        sub = df[df["cluster_k4"] == i]
+        short_lbl = f"K{i + 1}: {p['label'].split(': ', 1)[1]} (n={p['count']})"
+        ax1.scatter(sub["pca_x"], sub["pca_y"], s=18, alpha=0.68, color=colors[i], edgecolors="white", linewidth=0.3, label=short_lbl)
+    ax1.set_xlabel(f"Komponen Utama 1 (PC1 · {ev[0] * 100:.1f}% variansi)")
+    ax1.set_ylabel(f"Komponen Utama 2 (PC2 · {ev[1] * 100:.1f}% variansi)")
+    ax1.set_title("Sebaran 2D PCA 4 Klaster K-Means (1.017 Citra Uji)", fontweight="bold", fontsize=9.8)
+    ax1.grid(alpha=0.25)
+    ax1.legend(loc="upper right", fontsize=7.6, frameon=True)
+
+    y = np.arange(len(profs))
+    risks = [p["high_risk_pct"] for p in profs]
+    bars = ax2.barh(y, risks, color=colors, edgecolor="#222", lw=0.6, height=0.58)
+    ax2.set_yticks(y)
+    ax2.set_yticklabels([f"Klaster {i + 1}\n(Asim {p['mean_asym']:.2f}, Tepi {p['mean_compactness']:.2f})" for i, p in enumerate(profs)], fontsize=8.2)
+    ax2.invert_yaxis()
+    ax2.set_xlim(0, 46)
+    ax2.set_xlabel("Proporsi Kasus Risiko Tinggi mel/bcc/akiec (%)")
+    ax2.set_title("Gradien Risiko Alami Antar Klaster (Unsupervised)", fontweight="bold", fontsize=9.8)
+    ax2.grid(axis="x", alpha=0.25)
+    for bar, r_val, p in zip(bars, risks, profs):
+        ax2.text(r_val + 0.8, bar.get_y() + bar.get_height() / 2, f"{r_val:.1f}% (n={p['count']})", va="center", fontsize=8.3, fontweight="bold")
+
+    plt.tight_layout(w_pad=1.6)
+    plt.savefig(FIGURES_DIR / "fig_4_11_klaster_kmeans_pca.png", bbox_inches="tight")
+    plt.close()
+
+
+def generate_fig_4_12_klasifikasi_pasca_seg():
+    ps_path = RESULTS_DIR / "post_seg_summary.json"
+    if not ps_path.exists():
+        return
+    with open(ps_path, "r", encoding="utf-8") as f:
+        ps = json.load(f)
+
+    m_sel = ps["multiclass_dx"]["selected_model"]
+    b_sel = ps["binary_risk"]["selected_model"]
+    m_res = ps["multiclass_dx"]["benchmarks"][m_sel]["test"]
+    m_otsu = ps["multiclass_dx"]["otsu_mask_ablation_test"]
+    b_res = ps["binary_risk"]["benchmarks"][b_sel]["test"]
+    b_otsu = ps["binary_risk"]["otsu_mask_ablation_test"]
+
+    cm = np.array(m_res["confusion_matrix"], dtype=float)
+    cm_norm = cm / np.maximum(1.0, cm.sum(axis=1, keepdims=True))
+    cls_labels = [c.upper() for c in ps["multiclass_dx"]["classes"]]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.4), gridspec_kw={"width_ratios": [1.05, 1.05]})
+
+    im = ax1.imshow(cm_norm, cmap="YlGnBu", vmin=0.0, vmax=1.0)
+    ax1.set_xticks(range(len(cls_labels)))
+    ax1.set_yticks(range(len(cls_labels)))
+    ax1.set_xticklabels(cls_labels, fontsize=8.3)
+    ax1.set_yticklabels(cls_labels, fontsize=8.3)
+    ax1.set_xlabel("Prediksi (Tabular MLP · Mask U-Net Normal)")
+    ax1.set_ylabel("Kategori Aktual (HAM10000 Uji)")
+    ax1.set_title("Matriks Kebingungan 7 Kategori (n=1.017)", fontweight="bold", fontsize=9.8)
+    for i in range(len(cls_labels)):
+        for j in range(len(cls_labels)):
+            cnt = int(cm[i, j])
+            txt_color = "white" if cm_norm[i, j] > 0.55 else "#18181b"
+            ax1.text(j, i, f"{cnt}", ha="center", va="center", color=txt_color, fontsize=8.0, fontweight="bold" if i == j else "normal")
+    fig.colorbar(im, ax=ax1, fraction=0.044, pad=0.03, label="Proporsi per Baris (Recall)")
+
+    metrics_lbl = ["ROC-AUC\nRisiko", "Bal. Acc\nRisiko", "Top-1\n7-Kelas", "Top-3\n7-Kelas", "Macro-F1\n7-Kelas"]
+    otsu_vals = [b_otsu["roc_auc"], b_otsu["balanced_accuracy"], m_otsu["top1_accuracy"], m_otsu["top3_accuracy"], m_otsu["macro_f1"]]
+    unet_vals = [b_res["roc_auc"], b_res["balanced_accuracy"], m_res["top1_accuracy"], m_res["top3_accuracy"], m_res["macro_f1"]]
+
+    x = np.arange(len(metrics_lbl))
+    w = 0.34
+    b1 = ax2.bar(x - w / 2, otsu_vals, width=w, label="Fitur Mask Otsu (Dice 0,690)", color="#8C97A3", edgecolor="#333", lw=0.6)
+    b2 = ax2.bar(x + w / 2, unet_vals, width=w, label="Fitur Mask U-Net Normal (Dice 0,908)", color="#0D6E6E", edgecolor="#333", lw=0.6)
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(metrics_lbl, fontsize=8.2)
+    ax2.set_ylim(0, 1.24)
+    ax2.set_ylabel("Skor Evaluasi Data Uji (0–1)")
+    ax2.set_title("Dampak Kualitas Segmentasi pada Klasifikasi (Tabular MLP)", fontweight="bold", fontsize=9.8)
+    ax2.grid(axis="y", alpha=0.25)
+    ax2.legend(loc="upper center", ncol=1, fontsize=7.9, frameon=True)
+    for bar, val in zip(b1, otsu_vals):
+        ax2.text(bar.get_x() + bar.get_width() / 2, val + 0.014, f"{val:.3f}", ha="center", va="bottom", fontsize=7.4, color="#444")
+    for bar, val in zip(b2, unet_vals):
+        ax2.text(bar.get_x() + bar.get_width() / 2, val + 0.014, f"{val:.3f}", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#0D6E6E")
+
+    plt.tight_layout(w_pad=1.6)
+    plt.savefig(FIGURES_DIR / "fig_4_12_klasifikasi_pasca_seg.png", bbox_inches="tight")
+    plt.close()
+
+
 def main():
     with open(RESULTS_DIR / "final_summary.json", "r", encoding="utf-8") as f:
         summary = json.load(f)
@@ -420,6 +522,8 @@ def main():
     generate_fig_4_6(summary)
     generate_fig_4_7_to_4_9()
     generate_fig_4_10_per_dx(summary)
+    generate_fig_4_11_klaster_kmeans()
+    generate_fig_4_12_klasifikasi_pasca_seg()
     print(f"Semua gambar 450x600 berhasil dibuat di {FIGURES_DIR}", flush=True)
 
 

@@ -419,13 +419,45 @@ for item in vis_samples:
     plt.show()
 """)
 
-    # ---- SECTION 8: CONCLUSION ----
+    # ---- SECTION 8: POST-SEGMENTATION ABCD + K-MEANS + CLASSIFICATION ----
     md("""
-## 8. Kesimpulan
+## 8. Analisis Pasca-Segmentasi: Ekstraksi 46 Fitur ABCD–Warna–GLCM, K-Means, & Klasifikasi (0 Retrain U-Net)
+
+Tanpa melatih ulang bobot U-Net Normal (seed 42, *frozen*), mask prediksi biner digunakan untuk mengekstrak **46 fitur PCD murni** (Asimetri, Geometri/Tepi *Cauchy-Crofton*, Warna RGB/HSV + **K-Means 4 warna dominan**, Kontras Kulit Sekitar, dan Tekstur GLCM 16-bin) pada seluruh 10.015 citra (split `manifest_split.csv` yang sama, 0 kebocoran `lesion_id`). Hasil dibandingkan pula terhadap fitur yang diekstrak dari mask Otsu (*downstream ablation*).
+""")
+    code(r"""
+with open(RESULTS_DIR / "post_seg_summary.json", "r", encoding="utf-8") as f:
+    post_seg = json.load(f)
+
+print("=== 1. PROFIL 4 KLASTER K-MEANS (UNSUPERVISED, 1.017 CITRA UJI) ===")
+display(pd.DataFrame(post_seg["clustering"]["profiles"])[
+    ["label", "count", "pct_test", "mean_asym", "mean_compactness", "mean_color_spread", "high_risk_pct"]
+])
+
+print("\n=== 2. KLASIFIKASI RISIKO BINER (mel/bcc/akiec vs JINAK) & ABLASI MASK OTSU ===")
+bin_rows = [{"Model": f"{k} (Mask U-Net)", **v["test"]} for k, v in post_seg["binary_risk"]["benchmarks"].items()]
+bin_rows.append({"Model": f"Ablasi: {post_seg['binary_risk']['selected_model']} (Mask Otsu)", **post_seg["binary_risk"]["otsu_mask_ablation_test"]})
+display(pd.DataFrame(bin_rows)[["Model", "roc_auc", "balanced_accuracy", "sensitivity_high_risk", "specificity_benign", "f1_high_risk"]])
+
+print("\n=== 3. KLASIFIKASI 7 KATEGORI DIAGNOSIS (dx) & ABLASI MASK OTSU ===")
+mc_rows = [{"Model": f"{k} (Mask U-Net)", **v["test"]} for k, v in post_seg["multiclass_dx"]["benchmarks"].items()]
+mc_rows.append({"Model": f"Ablasi: {post_seg['multiclass_dx']['selected_model']} (Mask Otsu)", **post_seg["multiclass_dx"]["otsu_mask_ablation_test"]})
+display(pd.DataFrame(mc_rows)[["Model", "top1_accuracy", "top3_accuracy", "balanced_accuracy", "macro_f1", "weighted_f1"]])
+
+for fn in ["fig_4_11_klaster_kmeans_pca.png", "fig_4_12_klasifikasi_pasca_seg.png"]:
+    im = cv2.cvtColor(cv2.imread(str(FIGURES_DIR / fn)), cv2.COLOR_BGR2RGB)
+    plt.figure(figsize=(12, 4.6))
+    plt.imshow(im); plt.axis("off"); plt.tight_layout(); plt.show()
+""")
+
+    # ---- SECTION 9: CONCLUSION ----
+    md("""
+## 9. Kesimpulan
 
 1. **Audit & Pipeline PCD Tanpa Resize:** Seluruh **10.015 pasangan** HAM10000 (`600 × 450`, rasio `4:3`) diproses **100% tanpa resize** (termasuk pemulihan 402 mask PNG Indexed grayscale) dan dibagi 80:10:10 berdasarkan 7.470 `lesion_id` dengan 0 kebocoran data.
 2. **Performa Segmentasi:** Kedua U-Net melampaui Threshold Otsu secara telak (**U-Net Normal Mean Dice `0,9083` vs Otsu `0,6900`**; **Mean IoU `0,8496` vs `0,5729`**).
 3. **Keunggulan Mutlak U-Net Normal:** Pada resolusi spasial penuh `450 × 600`, **U-Net Normal** menang konsisten atas U-Net Reverse di **seluruh metrik** (`+0,0103` Dice; `+0,0142` IoU) dan di **7 dari 7 kelas diagnosis**, sekaligus **1,91× lebih sedikit parameter**, **10,29× lebih cepat dilatih** (`16,9 mnt` vs `173,9 mnt`/seed di A100), dan **1,95× lebih cepat saat inferensi** (`7,19 ms` vs `14,01 ms`/citra).
+4. **Dampak Pasca-Segmentasi (0 Retrain U-Net):** 46 fitur PCD murni dari mask U-Net Normal menghasilkan klaster K-Means bergradien risiko **`1,7% → 33,5%`**, klasifikasi risiko biner **ROC-AUC `0,8902`** (`Bal.Acc 79,98%`), serta 7 kategori **Top-3 Accuracy `96,36%`** (**Macro-F1 `0,5150`**, melonjak **`+0,0891` / +20,9% relatif** dibanding mask Otsu).
 """)
 
     nb.cells = cells

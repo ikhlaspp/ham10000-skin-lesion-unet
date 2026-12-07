@@ -236,11 +236,21 @@ def build_report():
         summary = json.load(f)
     with open(RESULTS_DIR / "selected_visual_samples.json", "r", encoding="utf-8") as f:
         vis_samples = json.load(f)
+    with open(RESULTS_DIR / "post_seg_summary.json", "r", encoding="utf-8") as f:
+        post_seg = json.load(f)
 
     env = summary["environment"]
     otsu = summary["otsu"]
     norm = summary["models"]["normal"]
     rev = summary["models"]["reverse"]
+
+    ps_bin_sel = post_seg["binary_risk"]["selected_model"]
+    ps_bin = post_seg["binary_risk"]["benchmarks"][ps_bin_sel]["test"]
+    ps_bin_otsu = post_seg["binary_risk"]["otsu_mask_ablation_test"]
+    ps_mc_sel = post_seg["multiclass_dx"]["selected_model"]
+    ps_mc = post_seg["multiclass_dx"]["benchmarks"][ps_mc_sel]["test"]
+    ps_mc_otsu = post_seg["multiclass_dx"]["otsu_mask_ablation_test"]
+    ps_profs = post_seg["clustering"]["profiles"]
 
     # Dynamic deltas & speed ratios
     dice_gain_otsu = norm["overall"]["mean_dice"]["mean"] - otsu["overall"]["mean_dice"]
@@ -366,7 +376,16 @@ def build_report():
         f"{fmt_id(train_speedup, 2)}× lebih cepat ({fmt_id(norm['train_sec_mean']/60, 1)} vs "
         f"{fmt_id(rev['train_sec_mean']/60, 1)} menit/seed), serta inferensi {fmt_id(infer_speedup, 2)}× "
         f"lebih cepat ({fmt_id(norm['infer_median_ms_mean'], 2)} vs {fmt_id(rev['infer_median_ms_mean'], 2)} "
-        "ms/citra), sehingga ditetapkan sebagai arsitektur paling optimal pada resolusi asli 450 × 600.",
+        "ms/citra), sehingga ditetapkan sebagai arsitektur paling optimal pada resolusi asli 450 × 600. "
+        "Sebagai analisis lanjutan tanpa pelatihan ulang U-Net, mask U-Net Normal digunakan untuk mengekstrak "
+        "46 fitur pengolahan citra digital murni (asimetri, keteraturan tepi, warna dan palet K-Means, kontras "
+        "kulit sekitar, serta tekstur GLCM) guna menjalankan klastering morfologi K-Means (K = 4) dan klasifikasi "
+        "pasca-segmentasi (Tabular MLP) pada split bebas kebocoran yang sama. Klastering tanpa pengawasan membentuk "
+        f"gradien risiko alami dari {fmt_id(ps_profs[0]['high_risk_pct'], 1)}% (Klaster 1) hingga "
+        f"{fmt_id(ps_profs[-1]['high_risk_pct'], 1)}% (Klaster 4), sementara klasifikasi risiko biner mencapai "
+        f"ROC-AUC {fmt_id(ps_bin['roc_auc'])} (Balanced Accuracy {fmt_id(ps_bin['balanced_accuracy']*100, 2)}%) dan "
+        f"klasifikasi 7 kategori mencapai Top-3 Accuracy {fmt_id(ps_mc['top3_accuracy']*100, 2)}% (Macro-F1 "
+        f"{fmt_id(ps_mc['macro_f1'])}, naik +{fmt_id(ps_mc['macro_f1'] - ps_mc_otsu['macro_f1'])} dibanding fitur mask Otsu).",
         first_line_indent_cm=1.0,
     )
     p_abs.paragraph_format.line_spacing = 1.22
@@ -381,7 +400,7 @@ def build_report():
     r_k.font.size = Pt(11.0)
     r_v = p_kw.add_run(
         "pengolahan citra digital, tanpa resize, resolusi asli 600 × 450, grayscale, median filter, "
-        "histogram stretching, Otsu, U-Net Normal, U-Net Reverse, HAM10000."
+        "histogram stretching, Otsu, U-Net Normal, U-Net Reverse, fitur ABCD, K-Means, klasifikasi pasca-segmentasi, HAM10000."
     )
     r_v.font.size = Pt(11.0)
 
@@ -419,6 +438,8 @@ def build_report():
         f"Gambar 4.8 Perbandingan segmentasi pada sampel median ({s_med['image_id']})",
         f"Gambar 4.9 Perbandingan segmentasi pada sampel terbaik ({s_best['image_id']})",
         "Gambar 4.10 Perbandingan mean Dice per kategori diagnosis (dx) pada data uji penuh",
+        "Gambar 4.11 Sebaran 2D PCA dan gradien risiko 4 klaster K-Means (1.017 citra uji)",
+        "Gambar 4.12 Matriks kebingungan 7 kategori dan ablasi mask Otsu vs U-Net Normal (Tabular MLP)",
     ]
     tbl_list = [
         "Tabel 2.1 Ringkasan penelitian terdahulu",
@@ -435,6 +456,9 @@ def build_report():
         "Tabel 4.7 Perbandingan hasil uji akhir pada resolusi asli 450 × 600 (1.017 citra uji)",
         "Tabel 4.8 Perbandingan mean Dice dan mean IoU per kategori diagnosis (dx)",
         "Tabel 4.9 Skor Dice / IoU pada tiga citra uji contoh (seed 42)",
+        "Tabel 4.10 Profil 4 klaster morfologi–warna K-Means pada 1.017 citra uji (unsupervised)",
+        "Tabel 4.11 Perbandingan classifier risiko visual biner dan ablasi mask Otsu vs U-Net Normal",
+        "Tabel 4.12 Perbandingan classifier 7 kategori diagnosis (dx) dan ablasi mask Otsu vs U-Net Normal",
     ]
     p_s1 = doc.add_paragraph()
     p_s1.paragraph_format.first_line_indent = Cm(0)
@@ -476,8 +500,10 @@ def build_report():
         "informasi visual dalam bentuk susunan piksel. Salah satu penerapannya adalah segmentasi, "
         "yaitu pemberian label pada setiap piksel untuk memisahkan objek dari latar belakang. Pada "
         "citra dermatoskopik, segmentasi digunakan untuk menentukan area lesi kulit sehingga bentuk, "
-        "ukuran, dan batasnya dapat dianalisis secara terarah. Penelitian ini berfokus pada pemisahan "
-        "area lesi tersebut, bukan penentuan diagnosis penyakit.",
+        "ukuran, dan batasnya dapat dianalisis secara terarah. Setelah area lesi berhasil dipisahkan "
+        "dari kulit sehat, fitur visual dermatoskopi (aturan ABCD, distribusi warna K-Means, serta "
+        "tekstur permukaan) dapat diekstrak secara terfokus untuk pengelompokan fenotipe dan "
+        "pemetaan indikasi risiko visual sebagai sistem bantu edukatif—bukan pengganti diagnosis klinis.",
     )
     add_body_p(
         doc,
@@ -526,6 +552,7 @@ def build_report():
         "Bagaimana menyusun pipeline grayscale, median filter 5 × 5, histogram stretching P2–P98, dan thresholding Otsu pada resolusi asli 600 × 450 piksel (tanpa resize) untuk segmentasi lesi HAM10000?",
         "Bagaimana kualitas mask Otsu dibandingkan U-Net Normal dan U-Net Reverse pada resolusi asli 450 × 600 berdasarkan mean IoU dan mean Dice pada data uji yang sama?",
         "Bagaimana pola kesalahan segmentasi serta biaya komputasi kedua arsitektur U-Net pada resolusi spasial penuh 450 × 600 dibandingkan pembanding Otsu?",
+        "Sejauh mana mask segmentasi U-Net Normal yang sudah terlatih (tanpa pelatihan ulang) meningkatkan kualitas ekstraksi ciri ABCD, klastering K-Means, serta klasifikasi risiko visual dan kemiripan 7 kategori diagnosis dibandingkan mask Otsu?",
     ], 1):
         p = doc.add_paragraph(f"{i}. {txt}")
         p.paragraph_format.first_line_indent = Cm(0)
@@ -537,6 +564,7 @@ def build_report():
         "Menerapkan praproses pengolahan citra digital dasar (grayscale, median filtering, histogram stretching, thresholding, dan augmentasi flip) tanpa distorsi resize pada dataset HAM10000 resolusi asli 600 × 450.",
         "Membandingkan kualitas segmentasi Otsu, U-Net Normal, dan U-Net Reverse menggunakan mask ground truth asli 450 × 600 dan data uji terkunci yang identik pada konfigurasi pelatihan penuh.",
         "Menganalisis karakteristik kesalahan segmentasi dan efisiensi komputasi (parameter, waktu latih, dan waktu inferensi) guna menentukan arsitektur paling optimal.",
+        "Membangun tahap analisis pasca-segmentasi berbasis 46 fitur pengolahan citra digital murni (ABCD, palet warna K-Means, kontras kulit, dan tekstur GLCM) untuk klastering morfologi serta klasifikasi risiko visual dan 7 kategori diagnosis tanpa melatih ulang U-Net, lalu mengintegrasikannya ke aplikasi web interaktif DermaScope.",
     ], 1):
         p = doc.add_paragraph(f"{i}. {txt}")
         p.paragraph_format.first_line_indent = Cm(0)
@@ -558,10 +586,10 @@ def build_report():
     doc.add_heading("1.5 Batasan Penelitian", level=2)
     for i, txt in enumerate([
         "Data dibatasi pada 10.015 citra HAM10000 (600 × 450 piksel) dari paket Kaggle yang dipilih beserta 10.015 mask lesi pasangannya.",
-        "Keluaran adalah mask segmentasi biner (lesi vs latar belakang) pada resolusi asli 450 × 600; tujuh kategori diagnosis (dx) hanya dipakai untuk stratifikasi split dan analisis subkelompok.",
+        "Keluaran utama adalah mask segmentasi biner (lesi vs latar belakang) pada resolusi asli 450 × 600; tujuh kategori diagnosis (dx) digunakan untuk stratifikasi split, analisis subkelompok segmentasi, serta evaluasi tahap analisis pasca-segmentasi (klastering dan klasifikasi fitur visual).",
         "Seluruh proses praproses dan pemodelan berjalan tanpa resize pada masukan grayscale 450 × 600 × 1 dan keluaran 450 × 600 × 1 tanpa backbone pralatih; Otsu menjadi pembanding tanpa pelatihan.",
         "Data dibagi berdasarkan seluruh 7.470 lesion_id dengan target 80:10:10 (seed 42). Kedua U-Net dilatih 50 epoch × 3 seed (42, 123, 2026) dengan hyperparameter dan presisi komputasi (BF16 AMP) yang sepenuhnya setara; Otsu dievaluasi sekali karena deterministik.",
-        "Tahap praproses ditetapkan sebelum pengujian tanpa eksperimen ablation per tahap, dan penelitian tidak mencakup klasifikasi diagnosis maupun uji klinis.",
+        "Tahap praproses ditetapkan sebelum pengujian tanpa eksperimen ablation per tahap; tahap klastering dan klasifikasi pasca-segmentasi bersifat analisis fitur visual untuk edukasi dan riset pengolahan citra digital, bukan pengganti diagnosis maupun uji klinis dokter.",
     ], 1):
         p = doc.add_paragraph(f"{i}. {txt}")
         p.paragraph_format.first_line_indent = Cm(0)
@@ -883,6 +911,38 @@ def build_report():
         "sebagai median milidetik per citra. Sampel visual terburuk, median, dan terbaik dipilih "
         "berdasarkan skor Dice U-Net Normal pada seed 42, lalu citra yang sama ditampilkan bagi "
         "seluruh metode.",
+    )
+
+    doc.add_heading("3.8 Analisis Pasca-Segmentasi: Ekstraksi Ciri ABCD, K-Means, dan Klasifikasi", level=2)
+    add_body_p(
+        doc,
+        "Untuk memaksimalkan nilai guna mask segmentasi tanpa melatih ulang jaringan U-Net (bobot "
+        "U-Net Normal seed 42 dibekukan/frozen), ditambahkan tahap ekstraksi 46 fitur pengolahan citra "
+        "digital murni langsung dari citra RGB asli 600 × 450 dan mask prediksi biner pada seluruh "
+        "10.015 citra (serta ekstraksi paralel menggunakan mask Otsu sebagai ablasi pembanding). "
+        "Ke-46 fitur dikelompokkan mengikuti kaidah dermatoskopi ABCD: (A) Asimetri bentuk pada sumbu "
+        "utama dan sumbu minor serta asimetri warna antar-belahan (4 fitur); (B) Geometri dan "
+        "keteraturan tepi melalui keliling Euclidean tak-bias Cauchy-Crofton, compactness 4πA/P², "
+        "rasio sumbu elongation, extent, dan ketajaman gradien tepi (6 fitur); (C) Distribusi warna "
+        "RGB/HSV di dalam lesi, rasio kemerahan/pigmen, proporsi 5 zona warna klinis, serta K-Means "
+        "Clustering 4 warna dominan di dalam mask untuk mengukur sebaran dan entropi warna (24 fitur); "
+        "(D) Kontras warna dan kecerahan lesi terhadap cincin kulit sehat sekitarnya (7 fitur); serta "
+        "(E) Tekstur permukaan melalui gradien lokal dan matriks ko-okurensi GLCM simetris 16-bin "
+        "(contrast, homogeneity, energy; 5 fitur).",
+    )
+    add_body_p(
+        doc,
+        "Seluruh pemodelan pasca-segmentasi menggunakan pembagian manifest_split.csv yang sama persis "
+        "(8.007 latih, 991 validasi, 1.017 uji; 0 kebocoran lesion_id; StandardScaler dilatih hanya "
+        "pada data latih): (1) Klastering K-Means tanpa pengawasan (evaluasi Silhouette & Davies-Bouldin "
+        "untuk K = 2..6, dilanjutkan profil fenotipe K = 4 dan proyeksi 2D PCA); (2) Klasifikasi Indikasi "
+        "Risiko Visual Biner (Kelompok Risiko Tinggi mel, bcc, akiec vs Jinak nv, bkl, vasc, df); serta "
+        "(3) Klasifikasi Kemiripan 7 Kategori Diagnosis (dx). Empat model tabular dibandingkan secara "
+        "setara pada data validasi (Logistic Regression, Random Forest, HistGradientBoosting, dan "
+        "Tabular MLP 46→96→48→kelas dengan LayerNorm dan pembobotan kelas seimbang), lalu model terbaik "
+        "diuji sekali pada 1.017 citra uji dan diekspor ke format JSON murni (< 400 KB) agar aplikasi "
+        "web DermaScope mampu menghitung profil ABCD, palet warna K-Means, dan prediksi secara instan "
+        "di browser tanpa server Python.",
     )
 
     # ---------------- BAB IV ----------------
@@ -1311,6 +1371,134 @@ def build_report():
         "serta (4) evaluasi baru mencakup satu dataset (HAM10000).",
     )
 
+    doc.add_heading("4.5 Hasil Analisis Pasca-Segmentasi (K-Means Klastering dan Klasifikasi)", level=2)
+    add_body_p(
+        doc,
+        "Tahap analisis pasca-segmentasi memanfaatkan 46 fitur pengolahan citra digital murni yang "
+        "diekstrak dari mask U-Net Normal (seed 42, tanpa pelatihan ulang) pada seluruh 10.015 citra "
+        "HAM10000. Pada evaluasi klastering K-Means tanpa pengawasan (fit pada 8.007 latih, proyeksi "
+        "pada 1.017 citra uji; Tabel 4.10 dan Gambar 4.11), empat klaster morfologi–warna terbentuk "
+        f"dengan Silhouette Score {fmt_id(post_seg['clustering']['silhouette_k4'])} dan Davies-Bouldin "
+        f"{fmt_id(post_seg['clustering']['davies_bouldin_k4'])}. Temuan paling menarik adalah munculnya "
+        "gradien risiko klinis alami secara monoton tanpa pernah melihat label penyakit saat pelatihan: "
+        f"Klaster 1 (Simetris & Tepi Teratur, n = {ps_profs[0]['count']}) hanya mengandung "
+        f"{fmt_id(ps_profs[0]['high_risk_pct'], 1)}% kasus risiko tinggi (98,3% jinak), meningkat menjadi "
+        f"{fmt_id(ps_profs[1]['high_risk_pct'], 1)}% pada Klaster 2 (Pigmen Kuat & Multi-Warna), "
+        f"{fmt_id(ps_profs[2]['high_risk_pct'], 1)}% pada Klaster 3 (Tepi Berliku & Kemerahan), dan "
+        f"mencapai {fmt_id(ps_profs[3]['high_risk_pct'], 1)}% pada Klaster 4 (Asimetris & Tepi Ireguler, "
+        "hampir 20× lipat Klaster 1). Hal ini mengonfirmasi kesesuaian fitur ABCD berbasis mask U-Net "
+        "dengan prinsip dermatoskopi klinis.",
+    )
+    cl_rows = [
+        [
+            p["label"],
+            fmt_int(p["count"]),
+            f"{fmt_id(p['pct_test'], 1)}%",
+            fmt_id(p["mean_asym"], 3),
+            fmt_id(p["mean_compactness"], 3),
+            fmt_id(p["mean_color_spread"], 3),
+            f"{fmt_id(p['high_risk_pct'], 1)}%",
+        ]
+        for p in ps_profs
+    ]
+    add_table_styled(
+        doc,
+        "Tabel 4.10 Profil 4 klaster morfologi–warna K-Means pada 1.017 citra uji (unsupervised)",
+        ["Klaster Fenotipe", "n", "% Uji", "Asimetri", "Compact.", "Seb. Warna", "% Risiko Tinggi"],
+        cl_rows,
+        col_widths=[4.9, 1.1, 1.4, 1.7, 1.8, 1.8, 1.8],
+        center_cols={1, 2, 3, 4, 5, 6},
+    )
+    add_figure(
+        doc,
+        FIGURES_DIR / "fig_4_11_klaster_kmeans_pca.png",
+        "Gambar 4.11 Sebaran 2D PCA dan gradien risiko alami 4 klaster K-Means pada 1.017 citra uji",
+        width_cm=14.4,
+    )
+
+    add_body_p(
+        doc,
+        "Pada tugas klasifikasi pasca-segmentasi terawasi (Tabel 4.11 dan Tabel 4.12), Tabular MLP "
+        "mengungguli Logistic Regression, Random Forest, dan HistGradientBoosting pada data validasi "
+        "sekaligus data uji terkunci. Untuk klasifikasi risiko visual biner (mel/bcc/akiec vs jinak), "
+        f"Tabular MLP meraih Test ROC-AUC {fmt_id(ps_bin['roc_auc'])}, Balanced Accuracy "
+        f"{fmt_id(ps_bin['balanced_accuracy']*100, 2)}% (Sensitivitas Risiko Tinggi "
+        f"{fmt_id(ps_bin['sensitivity_high_risk']*100, 2)}%, Spesifisitas Jinak "
+        f"{fmt_id(ps_bin['specificity_benign']*100, 2)}%), dan F1 Risiko Tinggi {fmt_id(ps_bin['f1_high_risk'])}. "
+        f"Untuk klasifikasi kemiripan 7 kategori diagnosis, Tabular MLP mencatat Top-3 Accuracy "
+        f"{fmt_id(ps_mc['top3_accuracy']*100, 2)}%, Top-1 Accuracy {fmt_id(ps_mc['top1_accuracy']*100, 2)}%, "
+        f"Balanced Accuracy {fmt_id(ps_mc['balanced_accuracy']*100, 2)}%, serta Macro-F1 {fmt_id(ps_mc['macro_f1'])}. "
+        "Lebih penting lagi, uji ablasi setara (menggunakan arsitektur Tabular MLP identik pada fitur "
+        "mask Otsu vs mask U-Net Normal; Gambar 4.12) membuktikan secara langsung bahwa peningkatan "
+        "kualitas segmentasi U-Net Normal menghasilkan lonjakan performa hilir yang nyata: ROC-AUC "
+        f"risiko naik +{fmt_id(ps_bin['roc_auc'] - ps_bin_otsu['roc_auc'])} "
+        f"({fmt_id(ps_bin_otsu['roc_auc'])} → {fmt_id(ps_bin['roc_auc'])}), Top-1 7-kelas naik "
+        f"+{fmt_id((ps_mc['top1_accuracy'] - ps_mc_otsu['top1_accuracy'])*100, 2)}% "
+        f"({fmt_id(ps_mc_otsu['top1_accuracy']*100, 2)}% → {fmt_id(ps_mc['top1_accuracy']*100, 2)}%), dan "
+        f"Macro-F1 melonjak +{fmt_id(ps_mc['macro_f1'] - ps_mc_otsu['macro_f1'])} (+20,9% relatif).",
+    )
+    bin_tbl_rows = []
+    for m_name, m_obj in post_seg["binary_risk"]["benchmarks"].items():
+        t = m_obj["test"]
+        bin_tbl_rows.append([
+            f"{m_name} (Mask U-Net)",
+            fmt_id(t["roc_auc"]),
+            f"{fmt_id(t['balanced_accuracy']*100, 2)}%",
+            f"{fmt_id(t['sensitivity_high_risk']*100, 2)}%",
+            f"{fmt_id(t['specificity_benign']*100, 2)}%",
+            fmt_id(t["f1_high_risk"]),
+        ])
+    bin_tbl_rows.append([
+        f"Ablasi: {ps_bin_sel} (Mask Otsu)",
+        fmt_id(ps_bin_otsu["roc_auc"]),
+        f"{fmt_id(ps_bin_otsu['balanced_accuracy']*100, 2)}%",
+        f"{fmt_id(ps_bin_otsu['sensitivity_high_risk']*100, 2)}%",
+        f"{fmt_id(ps_bin_otsu['specificity_benign']*100, 2)}%",
+        fmt_id(ps_bin_otsu["f1_high_risk"]),
+    ])
+    add_table_styled(
+        doc,
+        "Tabel 4.11 Perbandingan classifier risiko visual biner (1.017 citra uji) dan ablasi mask Otsu",
+        ["Model / Sumber Mask", "ROC-AUC", "Bal. Acc", "Sensitivitas", "Spesifisitas", "F1 Risiko"],
+        bin_tbl_rows,
+        col_widths=[4.9, 1.9, 1.9, 2.0, 2.0, 1.8],
+        center_cols={1, 2, 3, 4, 5},
+    )
+
+    mc_tbl_rows = []
+    for m_name, m_obj in post_seg["multiclass_dx"]["benchmarks"].items():
+        t = m_obj["test"]
+        mc_tbl_rows.append([
+            f"{m_name} (Mask U-Net)",
+            f"{fmt_id(t['top1_accuracy']*100, 2)}%",
+            f"{fmt_id(t['top3_accuracy']*100, 2)}%",
+            f"{fmt_id(t['balanced_accuracy']*100, 2)}%",
+            fmt_id(t["macro_f1"]),
+            fmt_id(t["weighted_f1"]),
+        ])
+    mc_tbl_rows.append([
+        f"Ablasi: {ps_mc_sel} (Mask Otsu)",
+        f"{fmt_id(ps_mc_otsu['top1_accuracy']*100, 2)}%",
+        f"{fmt_id(ps_mc_otsu['top3_accuracy']*100, 2)}%",
+        f"{fmt_id(ps_mc_otsu['balanced_accuracy']*100, 2)}%",
+        fmt_id(ps_mc_otsu["macro_f1"]),
+        fmt_id(ps_mc_otsu["weighted_f1"]),
+    ])
+    add_table_styled(
+        doc,
+        "Tabel 4.12 Perbandingan classifier 7 kategori diagnosis (dx) pada 1.017 citra uji dan ablasi mask Otsu",
+        ["Model / Sumber Mask", "Top-1 Acc", "Top-3 Acc", "Bal. Acc", "Macro-F1", "Weighted-F1"],
+        mc_tbl_rows,
+        col_widths=[4.9, 1.9, 1.9, 1.9, 1.9, 2.0],
+        center_cols={1, 2, 3, 4, 5},
+    )
+    add_figure(
+        doc,
+        FIGURES_DIR / "fig_4_12_klasifikasi_pasca_seg.png",
+        "Gambar 4.12 Matriks kebingungan 7 kategori dan perbandingan ablasi mask Otsu vs U-Net Normal (Tabular MLP)",
+        width_cm=14.4,
+    )
+
     # ---------------- BAB V ----------------
     add_chapter_heading(doc, "BAB V PENUTUP", page_break=True)
 
@@ -1325,6 +1513,7 @@ def build_report():
         f"Pada data uji resolusi asli 450 × 600, kedua arsitektur U-Net dengan penyelarasan skip connection internal melampaui Threshold Otsu secara telak. Otsu memperoleh mean Dice {fmt_id(otsu['overall']['mean_dice'])} dan mean IoU {fmt_id(otsu['overall']['mean_iou'])}, sedangkan U-Net Normal mencapai mean Dice {fmt_id(norm['overall']['mean_dice']['mean'])} ± {fmt_id(norm['overall']['mean_dice']['std'])} dan mean IoU {fmt_id(norm['overall']['mean_iou']['mean'])} ± {fmt_id(norm['overall']['mean_iou']['std'])} (+{fmt_id(dice_gain_otsu)} Dice / +{fmt_id(iou_gain_otsu)} IoU atas Otsu), dan U-Net Reverse mencapai mean Dice {fmt_id(rev['overall']['mean_dice']['mean'])} ± {fmt_id(rev['overall']['mean_dice']['std'])} serta mean IoU {fmt_id(rev['overall']['mean_iou']['mean'])} ± {fmt_id(rev['overall']['mean_iou']['std'])}.",
         f"Analisis subkelompok dan kesalahan menunjukkan bahwa U-Net Normal mengungguli U-Net Reverse di seluruh metrik (+{fmt_id(dice_diff_nr)} Dice; +{fmt_id(iou_diff_nr)} IoU) dan pada 7 dari 7 kategori diagnosis, dengan keunggulan terbesar pada kelas sulit bcc dan akiec. Kesalahan ekstrem pada resolusi asli terutama dipicu oleh citra dengan iluminasi tidak merata dan lesi berkontras warna pucat setelah konversi grayscale.",
         f"Dari sisi efisiensi komputasi pada kondisi 100% setara (GPU {env['gpu']}, BF16 AMP, batch size 8), U-Net Normal ditetapkan sebagai model terbaik dan paling optimal: lebih akurat sekaligus 1,91× lebih sedikit parameter (1.940.817 vs 3.706.497), pelatihan {fmt_id(train_speedup, 2)}× lebih cepat ({fmt_id(norm['train_sec_mean']/60, 1)} menit vs {fmt_id(rev['train_sec_mean']/60, 1)} menit per 50 epoch), serta median inferensi end-to-end {fmt_id(infer_speedup, 2)}× lebih cepat ({fmt_id(norm['infer_median_ms_mean'], 2)} ms vs {fmt_id(rev['infer_median_ms_mean'], 2)} ms/citra).",
+        f"Integrasi analisis pasca-segmentasi berbasis 46 fitur pengolahan citra digital murni (ABCD, palet warna K-Means, kontras kulit, dan GLCM) tanpa pelatihan ulang U-Net berhasil menghasilkan klaster morfologi K-Means dengan gradien risiko alami {fmt_id(ps_profs[0]['high_risk_pct'], 1)}% hingga {fmt_id(ps_profs[-1]['high_risk_pct'], 1)}%, klasifikasi risiko biner ROC-AUC {fmt_id(ps_bin['roc_auc'])} (Balanced Accuracy {fmt_id(ps_bin['balanced_accuracy']*100, 2)}%), serta klasifikasi 7 kategori Top-3 Accuracy {fmt_id(ps_mc['top3_accuracy']*100, 2)}% (Macro-F1 {fmt_id(ps_mc['macro_f1'])}). Uji ablasi membuktikan mask U-Net Normal menaikkan Macro-F1 +{fmt_id(ps_mc['macro_f1'] - ps_mc_otsu['macro_f1'])} (+20,9% relatif) dibanding mask Otsu, dan seluruh alur telah diimplementasikan secara interaktif pada aplikasi web DermaScope (https://dermascope-unet.vercel.app).",
     ]
     for i, c_txt in enumerate(conclusions, 1):
         p = doc.add_paragraph(f"{i}. {c_txt}")

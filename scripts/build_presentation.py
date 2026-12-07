@@ -215,11 +215,19 @@ def build_presentation():
         summary = json.load(f)
     with open(RESULTS_DIR / "selected_visual_samples.json", "r", encoding="utf-8") as f:
         vis_samples = json.load(f)
+    with open(RESULTS_DIR / "post_seg_summary.json", "r", encoding="utf-8") as f:
+        post_seg = json.load(f)
 
     otsu = summary["otsu"]
     norm = summary["models"]["normal"]
     rev = summary["models"]["reverse"]
     env = summary["environment"]
+
+    ps_b = post_seg["binary_risk"]["benchmarks"][post_seg["binary_risk"]["selected_model"]]["test"]
+    ps_bo = post_seg["binary_risk"]["otsu_mask_ablation_test"]
+    ps_m = post_seg["multiclass_dx"]["benchmarks"][post_seg["multiclass_dx"]["selected_model"]]["test"]
+    ps_mo = post_seg["multiclass_dx"]["otsu_mask_ablation_test"]
+    ps_c = post_seg["clustering"]["profiles"]
 
     dice_gain = norm["overall"]["mean_dice"]["mean"] - otsu["overall"]["mean_dice"]
     iou_gain = norm["overall"]["mean_iou"]["mean"] - otsu["overall"]["mean_iou"]
@@ -234,7 +242,7 @@ def build_presentation():
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
     blank = prs.slide_layouts[6]
-    TOTAL = 12
+    TOTAL = 13
 
     # ==================== SLIDE 1: COVER ====================
     s1 = prs.slides.add_slide(blank)
@@ -520,19 +528,45 @@ def build_presentation():
     ], font_size=11.8, space_after=8)
     add_notes(s10, "Dengan GPU A100 dan BF16 yang 100% setara, U-Net Normal hanya butuh 16,9 menit/seed sedangkan U-Net Reverse butuh 173,9 menit/seed (~2,9 jam) namun akurasinya lebih rendah.")
 
-    # ==================== SLIDE 11: KESIMPULAN & SARAN ====================
+    # ==================== SLIDE 11: ANALISIS PASCA-SEGMENTASI (ABCD + K-MEANS + KLASIFIKASI) ====================
+    s11_ps = prs.slides.add_slide(blank)
+    add_header(
+        s11_ps,
+        "Analisis Pasca-Segmentasi: ABCD, K-Means & Klasifikasi (0 Retrain U-Net)",
+        "46 fitur PCD diekstrak dari mask U-Net Normal (frozen) — terbukti menaikkan performa klasifikasi atas mask Otsu",
+        11, TOTAL,
+    )
+
+    add_kpi_card(s11_ps, 0.50, 1.24, 2.95, 1.32, fmt_id(ps_b["roc_auc"]), "ROC-AUC Risiko Biner", f"Bal.Acc {ps_b['balanced_accuracy']*100:.1f}% (+{fmt_id(ps_b['roc_auc']-ps_bo['roc_auc'])} vs Otsu)", C_TEAL)
+    add_kpi_card(s11_ps, 3.63, 1.24, 2.95, 1.32, f"{ps_m['top3_accuracy']*100:.1f}%", "Top-3 Akurasi 7 Kelas", f"Top-1 {ps_m['top1_accuracy']*100:.1f}% · Macro-F1 {fmt_id(ps_m['macro_f1'])}", C_BLUE)
+    add_kpi_card(s11_ps, 6.76, 1.24, 2.95, 1.32, f"+{fmt_id(ps_m['macro_f1']-ps_mo['macro_f1'])}", "Lonjakan Macro-F1 (U-Net)", f"vs Mask Otsu ({fmt_id(ps_mo['macro_f1'])}, +20,9% rel.)", C_NAVY)
+    add_kpi_card(s11_ps, 9.89, 1.24, 2.95, 1.32, f"{ps_c[0]['high_risk_pct']:.1f}% → {ps_c[-1]['high_risk_pct']:.1f}%", "Gradien Risiko K-Means", "Klaster 1 (Jinak) vs Klaster 4 (Ireguler)", C_AMBER)
+
+    add_rect(s11_ps, 0.50, 2.72, 6.08, 4.18, C_WHITE, border_color=C_BORDER, rounded=True)
+    add_image_fit(s11_ps, FIGURES_DIR / "fig_4_11_klaster_kmeans_pca.png", 0.58, 2.80, 5.92, 4.02)
+
+    add_rect(s11_ps, 6.75, 2.72, 6.08, 4.18, C_WHITE, border_color=C_BORDER, rounded=True)
+    add_image_fit(s11_ps, FIGURES_DIR / "fig_4_12_klasifikasi_pasca_seg.png", 6.83, 2.80, 5.92, 4.02)
+    add_notes(
+        s11_ps,
+        "Tanpa melatih ulang U-Net, 46 fitur PCD murni (ABCD, palet warna K-Means, kontras kulit, dan GLCM) "
+        "yang diekstrak dari mask U-Net Normal menghasilkan klaster K-Means bergradien risiko 1,7% sampai 33,5%, "
+        "ROC-AUC risiko biner 0,8902, dan Top-3 akurasi 7 kelas 96,36% (Macro-F1 naik +0,0891 dibanding mask Otsu).",
+    )
+
+    # ==================== SLIDE 12: KESIMPULAN & SARAN ====================
     s11 = prs.slides.add_slide(blank)
-    add_header(s11, "Kesimpulan & Saran Pengembangan", "Jawaban atas rumusan masalah pada resolusi asli 600×450 serta arah riset lanjutan", 11, TOTAL)
+    add_header(s11, "Kesimpulan & Saran Pengembangan", "Jawaban atas rumusan masalah pada resolusi asli 600×450 serta arah riset lanjutan", 12, TOTAL)
 
     add_rect(s11, 0.55, 1.32, 6.45, 5.55, C_WHITE, border_color=C_BORDER, rounded=True)
     add_rect(s11, 0.55, 1.32, 6.45, 0.45, C_NAVY)
     add_text_box(s11, 0.72, 1.39, 6.1, 0.35, "Kesimpulan Penelitian", font_size=14, bold=True, color=C_WHITE)
     add_bullets(s11, 0.72, 1.90, 6.1, 4.85, [
-        ("Pipeline PCD Tanpa Resize", "Grayscale, median 5×5, stretching P2–P98, dan augmentasi Flip H/V diterapkan pada 10.015 pasangan 600×450 (termasuk 402 mask indexed) dengan 0 kebocoran data."),
-        ("Keunggulan U-Net atas Otsu", f"U-Net Normal melampaui Otsu secara telak: Mean Dice {fmt_id(norm['overall']['mean_dice']['mean'])} vs {fmt_id(otsu['overall']['mean_dice'])} (+{fmt_id(dice_gain)}) dan Mean IoU {fmt_id(norm['overall']['mean_iou']['mean'])} vs {fmt_id(otsu['overall']['mean_iou'])}."),
-        ("Dominasi U-Net Normal", f"Unggul konsisten atas Reverse (+{fmt_id(dice_nr)} Dice; menang di 7/7 kelas dx), 1,91× lebih ringkas, {fmt_id(tr_sp,2)}× lebih cepat dilatih, dan {fmt_id(in_sp,2)}× lebih cepat inferensi."),
-        ("Pola Kesalahan", "Tangguh terhadap vignetting & rambut, namun stretching global grayscale masih rentan pada iluminasi sangat timpang & lesi kemerahan samar."),
-    ], font_size=11.8, space_after=8)
+        ("Pipeline PCD Tanpa Resize", "Grayscale, median 5×5, stretching P2–P98, dan Flip H/V diterapkan pada 10.015 pasangan 600×450 (402 mask indexed dipulihkan, 0 kebocoran)."),
+        ("Dominasi U-Net Normal", f"Unggul mutlak atas Otsu (+{fmt_id(dice_gain)} Dice) dan Reverse (+{fmt_id(dice_nr)} Dice; 7/7 kelas), 1,91× lebih ringkas, {fmt_id(tr_sp,2)}× lebih cepat dilatih."),
+        ("Klastering & Klasifikasi Hilir", f"46 fitur ABCD–warna–GLCM dari mask U-Net Normal (0 retrain) meraih ROC-AUC {fmt_id(ps_b['roc_auc'])}, Top-3 7-kelas {ps_m['top3_accuracy']*100:.1f}%, dan Macro-F1 +{fmt_id(ps_m['macro_f1']-ps_mo['macro_f1'])} di atas Otsu."),
+        ("Web Interaktif DermaScope", "1.017 citra uji instan (3 seed) + ABCD/K-Means + unggah foto mandiri ONNX live di dermascope-unet.vercel.app."),
+    ], font_size=11.5, space_after=7)
 
     add_rect(s11, 7.25, 1.32, 5.53, 5.55, C_SOFT_TEAL, border_color=C_TEAL, rounded=True)
     add_rect(s11, 7.25, 1.32, 5.53, 0.45, C_TEAL)
@@ -541,23 +575,24 @@ def build_presentation():
         ("Studi Ablation RGB & CLAHE", "Membandingkan RGB asli vs grayscale + kontras adaptif lokal (CLAHE) pada 450×600 untuk mengatasi kelas bcc, vasc, dan pencahayaan tidak merata."),
         ("Fungsi Loss Gabungan", "Eksperimen BCE + Dice Loss atau Generalised Dice Loss [7] guna mempertajam batas lesi berarea kecil."),
         ("Isolasi Kapasitas Parameter", "Pengujian arsitektur berjumlah parameter setara untuk memisahkan efek arah filter dari kapasitas."),
-        ("Validasi Eksternal & Web Demo", "Pengujian lintas dataset (PH2/ISIC) serta demonstrasi langsung melalui antarmuka web interaktif 600×450."),
-    ], font_size=11.8, space_after=8)
-    add_notes(s11, "Kesimpulannya, penghapusan resize menjaga geometri 4:3 sekaligus membuktikan U-Net Normal unggul mutlak dalam akurasi dan efisiensi dibanding U-Net Reverse.")
+        ("Validasi Eksternal & Klinis", "Pengujian lintas dataset (PH2/ISIC) dengan penegasan bahwa analisis fitur visual tetap bersifat edukatif/non-diagnostik."),
+    ], font_size=11.5, space_after=7)
+    add_notes(s11, "Kesimpulannya, penghapusan resize menjaga geometri 4:3, membuktikan U-Net Normal unggul mutlak dalam akurasi dan efisiensi, serta langsung memperkuat klastering dan klasifikasi pasca-segmentasi.")
 
-    # ==================== SLIDE 12: PENUTUP ====================
+    # ==================== SLIDE 13: PENUTUP ====================
     s12 = prs.slides.add_slide(blank)
     set_slide_bg(s12, C_NAVY)
     add_rect(s12, 0, 0, 0.35, 7.5, C_TEAL)
-    add_text_box(s12, 0.9, 2.1, 11.5, 0.9, "Terima Kasih", font_size=46, bold=True, color=C_WHITE, align=PP_ALIGN.CENTER)
-    add_text_box(s12, 0.9, 3.15, 11.5, 0.6, "Sesi Tanya Jawab & Demonstrasi Aplikasi Web Segmentasi Lesi Kulit (600×450)", font_size=19, color=C_GOLD, align=PP_ALIGN.CENTER)
+    add_text_box(s12, 0.9, 1.9, 11.5, 0.9, "Terima Kasih", font_size=46, bold=True, color=C_WHITE, align=PP_ALIGN.CENTER)
+    add_text_box(s12, 0.9, 2.95, 11.5, 0.6, "Sesi Tanya Jawab & Demonstrasi Langsung Aplikasi Web DermaScope (600×450)", font_size=19, color=C_GOLD, align=PP_ALIGN.CENTER)
+    add_text_box(s12, 0.9, 3.65, 11.5, 0.5, "Live Demo Online: https://dermascope-unet.vercel.app", font_size=16, bold=True, color=RGBColor(145, 232, 224), align=PP_ALIGN.CENTER)
     add_text_box(
-        s12, 0.9, 4.5, 11.5, 1.2,
+        s12, 0.9, 4.65, 11.5, 1.2,
         "Ikhlas Putra Pambagyo (23081010024)  •  Rizky Ananda Ramadhan (23081010088)  •  Daffa Alif Firdaus (23081010180)\n"
         "Program Studi Informatika — Fakultas Ilmu Komputer — UPN “Veteran” Jawa Timur (2026)",
         font_size=13.5, color=RGBColor(200, 220, 238), align=PP_ALIGN.CENTER,
     )
-    add_notes(s12, "Terima kasih atas perhatiannya. Kami siap menerima pertanyaan dan menampilkan demo langsung aplikasi web segmentasi lesi kulit.")
+    add_notes(s12, "Terima kasih atas perhatiannya. Silakan buka dermascope-unet.vercel.app untuk mencoba langsung 1.017 citra uji instan, analisis ABCD, palet warna K-Means, serta unggah citra mandiri.")
 
     docs_dir = ROOT_DIR / "docs"
     docs_dir.mkdir(parents=True, exist_ok=True)

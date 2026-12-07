@@ -143,9 +143,25 @@ def build_summary_json():
         "curves": curves,
         "device": "Statis Instan · 1.017 Citra",
     }
+    ps_path = RESULTS_DIR / "post_seg_summary.json"
+    if ps_path.exists():
+        with open(ps_path, "r", encoding="utf-8") as f:
+            payload["post_seg"] = json.load(f)
+    pca_csv = RESULTS_DIR / "post_seg_test_predictions.csv"
+    if pca_csv.exists():
+        pdf = pd.read_csv(pca_csv)
+        payload["pca_points"] = [
+            [round(float(r["pca_x"]), 2), round(float(r["pca_y"]), 2), int(r["cluster_k4"]), int(r["true_high_risk"]), str(r["dx"]), str(r["image_id"])]
+            for _, r in pdf.iterrows()
+        ]
     with open(DATA_OUT / "summary.json", "w", encoding="utf-8") as f:
         json.dump(payload, f, separators=(",", ":"), ensure_ascii=False)
     print(f"  [JSON] data/summary.json ({(DATA_OUT / 'summary.json').stat().st_size / 1024:.1f} KB)", flush=True)
+
+    clf_src = RESULTS_DIR / "browser_classifiers.json"
+    if clf_src.exists():
+        shutil.copy2(clf_src, DATA_OUT / "classifiers.json")
+        print(f"  [JSON] data/classifiers.json ({(DATA_OUT / 'classifiers.json').stat().st_size / 1024:.1f} KB)", flush=True)
     return vis_samples, summary
 
 
@@ -323,16 +339,24 @@ def copy_frontend_assets():
 
 def main():
     t0 = time.perf_counter()
-    print("=== MEMBANGUN BUNDLE STATIS INSTAN (1.017 CITRA × 3 SEED ATLAS + ONNX UPLOAD) ===", flush=True)
-    if DIST_DIR.exists():
-        shutil.rmtree(DIST_DIR)
-    for d in (DIST_DIR, DATA_OUT, IMG_OUT, GT_OUT, PRED_OUT, MODELS_OUT):
-        d.mkdir(parents=True, exist_ok=True)
+    fast_only = "--fast" in sys.argv
+    if fast_only and (PRED_OUT.exists() and len(list(PRED_OUT.glob("*.webp"))) >= 1017):
+        print("=== FAST SYNC WEB + SUMMARY + CLASSIFIERS KE dist/ (REUSE 1.018 ATLAS) ===", flush=True)
+        for d in (DIST_DIR, DATA_OUT):
+            d.mkdir(parents=True, exist_ok=True)
+        copy_frontend_assets()
+        build_summary_json()
+    else:
+        print("=== MEMBANGUN BUNDLE STATIS INSTAN (1.017 CITRA × 3 SEED ATLAS + ONNX UPLOAD) ===", flush=True)
+        if DIST_DIR.exists():
+            shutil.rmtree(DIST_DIR)
+        for d in (DIST_DIR, DATA_OUT, IMG_OUT, GT_OUT, PRED_OUT, MODELS_OUT):
+            d.mkdir(parents=True, exist_ok=True)
 
-    copy_frontend_assets()
-    vis_samples, summary = build_summary_json()
-    export_onnx_models()
-    export_all_instant_atlases(vis_samples, summary)
+        copy_frontend_assets()
+        vis_samples, summary = build_summary_json()
+        export_onnx_models()
+        export_all_instant_atlases(vis_samples, summary)
 
     total_bytes = sum(p.stat().st_size for p in DIST_DIR.rglob("*") if p.is_file())
     n_files = sum(1 for p in DIST_DIR.rglob("*") if p.is_file())

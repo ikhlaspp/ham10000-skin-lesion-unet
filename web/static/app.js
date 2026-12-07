@@ -27,8 +27,22 @@ const state = {
   data: null,
   raw: null,
   summaryData: null,
+  classifiers: null,
   curveMetric: "dice",
 };
+
+const DX_INFO = {
+  nv: { name: "Tahi Lalat Jinak (Melanocytic Nevi)", short: "Tahi Lalat Jinak", risk: false },
+  mel: { name: "Melanoma (Kanker Kulit Ganas)", short: "Melanoma", risk: true },
+  bkl: { name: "Keratosis Jinak (Benign Keratosis)", short: "Keratosis Jinak", risk: false },
+  bcc: { name: "Karsinoma Sel Basal (Basal Cell Carc.)", short: "Karsinoma Sel Basal", risk: true },
+  akiec: { name: "Keratosis Aktinik / Pra-Ganas", short: "Keratosis Aktinik", risk: true },
+  vasc: { name: "Lesi Pembuluh Darah (Vascular)", short: "Lesi Vaskular", risk: false },
+  df: { name: "Dermatofibroma (Benjolan Jinak)", short: "Dermatofibroma", risk: false },
+  custom: { name: "Citra Unggahan Mandiri Pengguna", short: "Unggahan Mandiri", risk: null },
+};
+
+let abcdTimer = null;
 
 const ortSessions = { normal: null, reverse: null };
 let ortLoadPromise = null;
@@ -267,6 +281,459 @@ function jsPreprocessAndOtsu(rgba, w, h) {
   };
 }
 
+// ---- PURE-PCD 46-FEATURE EXTRACTOR + K-MEANS COLOR + TABULAR MLP (1:1 PARITY WITH PYTHON) ----
+function deterministicKmeansRgbJS(ptsR, ptsG, ptsB, n, k = 4, nIter = 12) {
+  if (n === 0) return { centroids: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]], weights: [0, 0, 0, 0] };
+  const step = n > 2500 ? Math.max(1, Math.floor(n / 2500)) : 1;
+  const m = Math.min(2500, Math.ceil(n / step));
+  const sr = new Float32Array(m), sg = new Float32Array(m), sb = new Float32Array(m);
+  const lum = new Float32Array(m);
+  const idxArr = new Int32Array(m);
+  for (let i = 0; i < m; i++) {
+    const src = i * step;
+    sr[i] = ptsR[src]; sg[i] = ptsG[src]; sb[i] = ptsB[src];
+    lum[i] = 0.299 * sr[i] + 0.587 * sg[i] + 0.114 * sb[i];
+    idxArr[i] = i;
+  }
+  idxArr.sort((a, b) => lum[a] - lum[b]);
+  const centroids = [];
+  for (let c = 0; c < k; c++) {
+    const qi = Math.min(m - 1, Math.floor(((c + 0.5) / k) * m));
+    const p = idxArr[qi];
+    centroids.push([sr[p], sg[p], sb[p]]);
+  }
+  const labels = new Int32Array(m);
+  labels.fill(-1);
+  for (let it = 0; it < nIter; it++) {
+    let changed = false;
+    const sumR = new Float64Array(k), sumG = new Float64Array(k), sumB = new Float64Array(k);
+    const cnt = new Int32Array(k);
+    for (let i = 0; i < m; i++) {
+      let bestC = 0, bestD = 1e9;
+      for (let c = 0; c < k; c++) {
+        const dr = sr[i] - centroids[c][0];
+        const dg = sg[i] - centroids[c][1];
+        const db = sb[i] - centroids[c][2];
+        const d2 = dr * dr + dg * dg + db * db;
+        if (d2 < bestD) { bestD = d2; bestC = c; }
+      }
+      if (labels[i] !== bestC) { labels[i] = bestC; changed = true; }
+      sumR[bestC] += sr[i]; sumG[bestC] += sg[i]; sumB[bestC] += sb[i]; cnt[bestC]++;
+    }
+    if (!changed) break;
+    for (let c = 0; c < k; c++) {
+      if (cnt[c] > 0) {
+        centroids[c][0] = sumR[c] / cnt[c];
+        centroids[c][1] = sumG[c] / cnt[c];
+        centroids[c][2] = sumB[c] / cnt[c];
+      }
+    }
+  }
+  const counts = new Int32Array(k);
+  for (let i = 0; i < m; i++) counts[labels[i]]++;
+  const order = [0, 1, 2, 3].sort((a, b) => counts[b] - counts[a]);
+  return {
+    centroids: order.map((c) => centroids[c]),
+    weights: order.map((c) => counts[c] / Math.max(1, m)),
+  };
+}
+
+function pctFromSorted(sortedArr, p) {
+  const n = sortedArr.length;
+  if (!n) return 0;
+  const pos = (p / 100) * (n - 1);
+  const lo = Math.floor(pos), hi = Math.ceil(pos);
+  return sortedArr[lo] + (pos - lo) * (sortedArr[hi] - sortedArr[lo]);
+}
+
+function extractLesionFeaturesJS(rgba, maskBin, w, h) {
+  const total = w * h;
+  let m = maskBin;
+  let area = 0;
+  for (let i = 0; i < total; i++) if (m[i]) area++;
+
+  // Fallback central ellipse if mask < 25 px
+  if (area < 25) {
+    m = new Uint8Array(total);
+    const cy0 = h / 2, cx0 = w / 2, ry0 = h * 0.25, rx0 = w * 0.25;
+    area = 0;
+    for (let y = 0; y < h; y++) {
+      const dy0 = (y - cy0) / ry0;
+      for (let x = 0; x < w; x++) {
+        const dx0 = (x - cx0) / rx0;
+        if (dx0 * dx0 + dy0 * dy0 <= 1) { m[y * w + x] = 1; area++; }
+      }
+    }
+  }
+
+  const rCh = new Float32Array(total), gCh = new Float32Array(total), bCh = new Float32Array(total);
+  const gray = new Float32Array(total), sCh = new Float32Array(total), vCh = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    const o = i * 4;
+    const r = rgba[o] / 255, g = rgba[o + 1] / 255, b = rgba[o + 2] / 255;
+    rCh[i] = r; gCh[i] = g; bCh[i] = b;
+    gray[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    const cmax = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const cmin = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    vCh[i] = cmax;
+    sCh[i] = cmax > 1e-6 ? (cmax - cmin) / cmax : 0;
+  }
+
+  // Group A: Moments & Asymmetry
+  const xs = new Int32Array(area), ys = new Int32Array(area);
+  let sumX = 0, sumY = 0, minX = w, maxX = 0, minY = h, maxY = 0, ptr = 0;
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      if (m[row + x]) {
+        xs[ptr] = x; ys[ptr] = y; ptr++;
+        sumX += x; sumY += y;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+    }
+  }
+  const cx = sumX / area, cy = sumY / area;
+  let mu20 = 0, mu02 = 0, mu11 = 0;
+  for (let i = 0; i < area; i++) {
+    const dx = xs[i] - cx, dy = ys[i] - cy;
+    mu20 += dx * dx; mu02 += dy * dy; mu11 += dx * dy;
+  }
+  mu20 /= area; mu02 /= area; mu11 /= area;
+  const theta = 0.5 * Math.atan2(2 * mu11, mu20 - mu02);
+  const c2 = Math.cos(2 * theta), s2 = Math.sin(2 * theta);
+
+  let hitMajCnt = 0, hitMinCnt = 0, cDiffMaj = 0, cDiffMin = 0;
+  for (let i = 0; i < area; i++) {
+    const x = xs[i], y = ys[i], dx = x - cx, dy = y - cy;
+    const srcIdx = y * w + x;
+    const rx1 = Math.round(cx + dx * c2 + dy * s2);
+    const ry1 = Math.round(cy + dx * s2 - dy * c2);
+    if (rx1 >= 0 && rx1 < w && ry1 >= 0 && ry1 < h && m[ry1 * w + rx1]) {
+      hitMajCnt++;
+      const dstIdx = ry1 * w + rx1;
+      cDiffMaj += (Math.abs(rCh[srcIdx] - rCh[dstIdx]) + Math.abs(gCh[srcIdx] - gCh[dstIdx]) + Math.abs(bCh[srcIdx] - bCh[dstIdx])) / 3;
+    }
+    const rx2 = Math.round(cx - dx * c2 - dy * s2);
+    const ry2 = Math.round(cy - dx * s2 + dy * c2);
+    if (rx2 >= 0 && rx2 < w && ry2 >= 0 && ry2 < h && m[ry2 * w + rx2]) {
+      hitMinCnt++;
+      const dstIdx = ry2 * w + rx2;
+      cDiffMin += (Math.abs(rCh[srcIdx] - rCh[dstIdx]) + Math.abs(gCh[srcIdx] - gCh[dstIdx]) + Math.abs(bCh[srcIdx] - bCh[dstIdx])) / 3;
+    }
+  }
+  const asymMajor = 1 - hitMajCnt / area;
+  const asymMinor = 1 - hitMinCnt / area;
+  const asymMean = 0.5 * (asymMajor + asymMinor);
+  let colorAsym = 0;
+  if (hitMajCnt && hitMinCnt) colorAsym = 0.5 * (cDiffMaj / hitMajCnt + cDiffMin / hitMinCnt);
+  else if (hitMajCnt) colorAsym = cDiffMaj / hitMajCnt;
+  else if (hitMinCnt) colorAsym = cDiffMin / hitMinCnt;
+
+  // Group B: Unbiased Cauchy-Crofton Perimeter, Compactness, Elongation, Border Sharpness
+  let edges = 0;
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    if (m[row]) edges++;
+    if (m[row + w - 1]) edges++;
+    for (let x = 0; x < w - 1; x++) if (m[row + x] !== m[row + x + 1]) edges++;
+  }
+  for (let x = 0; x < w; x++) {
+    if (m[x]) edges++;
+    if (m[(h - 1) * w + x]) edges++;
+    for (let y = 0; y < h - 1; y++) if (m[y * w + x] !== m[(y + 1) * w + x]) edges++;
+  }
+  const perimEuclid = Math.max(1, edges * (Math.PI / 4));
+  const areaRatio = area / total;
+  const perimeterNorm = perimEuclid / Math.sqrt(total);
+  const compactness = Math.max(0, Math.min(1, (4 * Math.PI * area) / (perimEuclid * perimEuclid)));
+  const bboxW = Math.max(1, maxX - minX + 1), bboxH = Math.max(1, maxY - minY + 1);
+  const bboxExtent = area / (bboxW * bboxH);
+  const disc = Math.sqrt(Math.max(0, (mu20 - mu02) * (mu20 - mu02) + 4 * mu11 * mu11));
+  const lam1 = Math.max(1e-6, 0.5 * (mu20 + mu02 + disc));
+  const lam2 = Math.max(1e-6, 0.5 * (mu20 + mu02 - disc));
+  const elongation = Math.min(8, Math.sqrt(lam1 / lam2));
+
+  // Gradient magnitude + boundary sharpness + internal texture
+  let bSharpSum = 0, bSharpCnt = 0, gSum = 0, gSqSum = 0;
+  for (let i = 0; i < area; i++) {
+    const x = xs[i], y = ys[i], idx = y * w + x;
+    let gm = 0;
+    if (x < w - 1) gm += Math.abs(gray[idx + 1] - gray[idx]);
+    if (y < h - 1) gm += Math.abs(gray[idx + w] - gray[idx]);
+    gSum += gm; gSqSum += gm * gm;
+    const isInt = x > 0 && x < w - 1 && y > 0 && y < h - 1 && m[idx - 1] && m[idx + 1] && m[idx - w] && m[idx + w];
+    if (!isInt) { bSharpSum += gm; bSharpCnt++; }
+  }
+  const borderSharpness = bSharpCnt > 0 ? bSharpSum / bSharpCnt : 0;
+  const texGradMean = gSum / area;
+  const texGradStd = Math.sqrt(Math.max(0, gSqSum / area - texGradMean * texGradMean));
+
+  // Group C: Lesion Color + 5 Clinical Zones + K-Means 4 Colors
+  const lr = new Float32Array(area), lg = new Float32Array(area), lb = new Float32Array(area);
+  let rM = 0, gM = 0, bM = 0, sM = 0, vM = 0;
+  let rSq = 0, gSq = 0, bSq = 0, sSq = 0, vSq = 0;
+  let fDark = 0, fRed = 0, fBrown = 0, fBlue = 0, fBright = 0;
+  for (let i = 0; i < area; i++) {
+    const idx = ys[i] * w + xs[i];
+    const r = rCh[idx], g = gCh[idx], b = bCh[idx], s = sCh[idx], v = vCh[idx];
+    lr[i] = r; lg[i] = g; lb[i] = b;
+    rM += r; gM += g; bM += b; sM += s; vM += v;
+    rSq += r * r; gSq += g * g; bSq += b * b; sSq += s * s; vSq += v * v;
+    if (v < 0.28) fDark++;
+    if ((r - g) > 0.14 && (r - b) > 0.14 && v >= 0.25) fRed++;
+    if (r > g && g > b && v >= 0.25 && v <= 0.72) fBrown++;
+    if (b >= r - 0.04 && s < 0.35 && v > 0.35) fBlue++;
+    if (v > 0.72) fBright++;
+  }
+  rM /= area; gM /= area; bM /= area; sM /= area; vM /= area;
+  const rStd = Math.sqrt(Math.max(0, rSq / area - rM * rM));
+  const gStd = Math.sqrt(Math.max(0, gSq / area - gM * gM));
+  const bStd = Math.sqrt(Math.max(0, bSq / area - bM * bM));
+  const sStd = Math.sqrt(Math.max(0, sSq / area - sM * sM));
+  const vStd = Math.sqrt(Math.max(0, vSq / area - vM * vM));
+
+  // Fast P10/P90 via subsampled copy
+  const rCopy = lr.slice().sort(), gCopy = lg.slice().sort(), bCopy = lb.slice().sort();
+  const rRange = pctFromSorted(rCopy, 90) - pctFromSorted(rCopy, 10);
+  const gRange = pctFromSorted(gCopy, 90) - pctFromSorted(gCopy, 10);
+  const bRange = pctFromSorted(bCopy, 90) - pctFromSorted(bCopy, 10);
+  const rgRatio = rM / Math.max(0.02, gM);
+  const rbRatio = rM / Math.max(0.02, bM);
+
+  const km = deterministicKmeansRgbJS(lr, lg, lb, area, 4, 12);
+  let pairDist = 0, maxDist = 0, entropy = 0;
+  for (let i = 0; i < 4; i++) {
+    if (km.weights[i] > 1e-6) entropy -= km.weights[i] * Math.log2(km.weights[i]);
+    for (let j = i + 1; j < 4; j++) {
+      const dr = km.centroids[i][0] - km.centroids[j][0];
+      const dg = km.centroids[i][1] - km.centroids[j][1];
+      const db = km.centroids[i][2] - km.centroids[j][2];
+      const d = Math.sqrt(dr * dr + dg * dg + db * db);
+      pairDist += km.weights[i] * km.weights[j] * d;
+      if (km.weights[i] >= 0.05 && km.weights[j] >= 0.05 && d > maxDist) maxDist = d;
+    }
+  }
+  const kmSpread = pairDist * 2;
+  const kmEntropy = entropy / 2;
+  const distinct = [];
+  for (let i = 0; i < 4; i++) {
+    if (km.weights[i] < 0.08) continue;
+    const c = km.centroids[i];
+    const far = distinct.every((p) => Math.hypot(c[0] - p[0], c[1] - p[1], c[2] - p[2]) >= 0.12);
+    if (far) distinct.push(c);
+  }
+  const kmNDistinct = Math.max(1, distinct.length);
+
+  // Group D: Surrounding healthy skin contrast
+  let skR = 0, skG = 0, skB = 0, skS = 0, skV = 0, skCnt = 0;
+  for (let i = 0; i < total; i++) {
+    if (!m[i] && vCh[i] >= 0.15) {
+      skR += rCh[i]; skG += gCh[i]; skB += bCh[i]; skS += sCh[i]; skV += vCh[i]; skCnt++;
+    }
+  }
+  if (skCnt < 50) {
+    skR = skG = skB = skS = skV = skCnt = 0;
+    for (let i = 0; i < total; i++) {
+      if (!m[i]) { skR += rCh[i]; skG += gCh[i]; skB += bCh[i]; skS += sCh[i]; skV += vCh[i]; skCnt++; }
+    }
+  }
+  if (skCnt >= 10) { skR /= skCnt; skG /= skCnt; skB /= skCnt; skS /= skCnt; skV /= skCnt; }
+  else { skR = rM; skG = gM; skB = bM; skS = sM; skV = vM; }
+
+  const deltaR = rM - skR, deltaG = gM - skG, deltaB = bM - skB;
+  const deltaS = sM - skS, deltaV = vM - skV;
+  const deltaRgRatio = (rM - gM) - (skR - skG);
+  const contrastNorm = Math.sqrt(deltaR * deltaR + deltaG * deltaG + deltaB * deltaB);
+
+  // Group E: 16-bin Symmetric GLCM strictly inside lesion
+  const glcm = new Float64Array(256);
+  let pairCnt = 0;
+  for (let i = 0; i < area; i++) {
+    const x = xs[i], y = ys[i], idx = y * w + x;
+    const qi = Math.min(15, Math.floor(gray[idx] * 15.999));
+    if (x < w - 1 && m[idx + 1]) {
+      const qj = Math.min(15, Math.floor(gray[idx + 1] * 15.999));
+      glcm[qi * 16 + qj]++; glcm[qj * 16 + qi]++; pairCnt += 2;
+    }
+    if (y < h - 1 && m[idx + w]) {
+      const qj = Math.min(15, Math.floor(gray[idx + w] * 15.999));
+      glcm[qi * 16 + qj]++; glcm[qj * 16 + qi]++; pairCnt += 2;
+    }
+  }
+  let glcmContrast = 0, glcmHomog = 1, glcmEnergy = 1;
+  if (pairCnt > 0) {
+    glcmContrast = 0; glcmHomog = 0; glcmEnergy = 0;
+    for (let ii = 0; ii < 16; ii++) {
+      for (let jj = 0; jj < 16; jj++) {
+        const p = glcm[ii * 16 + jj] / pairCnt;
+        if (p > 0) {
+          const d = Math.abs(ii - jj);
+          glcmContrast += d * d * p;
+          glcmHomog += p / (1 + d);
+          glcmEnergy += p * p;
+        }
+      }
+    }
+  }
+
+  const vec = new Float32Array([
+    asymMajor, asymMinor, asymMean, colorAsym,
+    areaRatio, perimeterNorm, compactness, bboxExtent, elongation, borderSharpness,
+    rM, gM, bM, rStd, gStd, bStd,
+    rRange, gRange, bRange,
+    sM, sStd, vM, vStd, rgRatio, rbRatio,
+    fDark / area, fRed / area, fBrown / area, fBlue / area, fBright / area,
+    kmSpread, kmEntropy, maxDist, kmNDistinct,
+    deltaR, deltaG, deltaB, deltaS, deltaV, deltaRgRatio, contrastNorm,
+    texGradMean, texGradStd, glcmContrast, glcmHomog, glcmEnergy,
+  ]);
+
+  const toHex = (c) => "#" + c.map((v) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, "0")).join("");
+  const palette = km.centroids
+    .map((c, idx) => ({ hex: toHex(c), pct: Number((km.weights[idx] * 100).toFixed(1)) }))
+    .filter((p) => p.pct >= 2.0);
+
+  return { vec, palette, geom: { bboxW, bboxH, areaPx: area, areaPct: areaRatio * 100 } };
+}
+
+function evalTabularMlpJS(spec, featVec) {
+  const n = featVec.length;
+  let x = new Float64Array(n);
+  for (let i = 0; i < n; i++) x[i] = (featVec[i] - spec.mean[i]) / (spec.scale[i] || 1);
+  for (const layer of spec.layers) {
+    if (layer.type === "linear") {
+      const out = new Float64Array(layer.b.length);
+      for (let r = 0; r < layer.b.length; r++) {
+        const wRow = layer.w[r];
+        let s = layer.b[r];
+        for (let c = 0; c < wRow.length; c++) s += wRow[c] * x[c];
+        out[r] = s;
+      }
+      x = out;
+    } else if (layer.type === "layernorm") {
+      let mean = 0;
+      for (let i = 0; i < x.length; i++) mean += x[i];
+      mean /= x.length;
+      let vr = 0;
+      for (let i = 0; i < x.length; i++) vr += (x[i] - mean) * (x[i] - mean);
+      const invStd = 1 / Math.sqrt(vr / x.length + (layer.eps || 1e-5));
+      const out = new Float64Array(x.length);
+      for (let i = 0; i < x.length; i++) out[i] = (x[i] - mean) * invStd * layer.w[i] + layer.b[i];
+      x = out;
+    } else if (layer.type === "relu") {
+      for (let i = 0; i < x.length; i++) if (x[i] < 0) x[i] = 0;
+    }
+  }
+  // Softmax
+  let maxV = -1e9;
+  for (let i = 0; i < x.length; i++) if (x[i] > maxV) maxV = x[i];
+  let sumE = 0;
+  const probs = new Array(x.length);
+  for (let i = 0; i < x.length; i++) { probs[i] = Math.exp(x[i] - maxV); sumE += probs[i]; }
+  for (let i = 0; i < x.length; i++) probs[i] /= sumE;
+  return probs;
+}
+
+function evalClusterK4JS(clf, featVec) {
+  const n = featVec.length;
+  const xs = new Float64Array(n);
+  for (let i = 0; i < n; i++) xs[i] = (featVec[i] - clf.scaler_mean[i]) / (clf.scaler_scale[i] || 1);
+  let bestC = 0, bestD = 1e18;
+  clf.cluster_k4.centroids.forEach((cent, ci) => {
+    let d2 = 0;
+    for (let i = 0; i < n; i++) { const d = xs[i] - cent[i]; d2 += d * d; }
+    if (d2 < bestD) { bestD = d2; bestC = ci; }
+  });
+  return {
+    id: bestC,
+    label: clf.cluster_k4.labels[bestC],
+    riskPct: clf.cluster_k4.high_risk_pct[bestC],
+  };
+}
+
+function updatePostSegAnalysisCard() {
+  if (!state.raw || !state.raw.curNormMask) return;
+  const { w, h } = state.raw;
+  const rgba = offRgbCtx.getImageData(0, 0, w, h).data;
+  const { vec, palette, geom } = extractLesionFeaturesJS(rgba, state.raw.curNormMask, w, h);
+
+  // 1. Update ABCD cards with clear layperson Indonesian labels
+  const asym = vec[2];
+  const asymLbl = asym < 0.10 ? "Simetris" : asym < 0.18 ? "Cukup Asimetris" : "Asimetris";
+  $("#abcd-a-val").textContent = asymLbl;
+  $("#abcd-a-sub").textContent = `Indeks ${fmtId(asym, 3)} (0 = simetris penuh)`;
+
+  const comp = vec[6];
+  const borderLbl = comp >= 0.72 ? "Tepi Rata / Teratur" : comp >= 0.48 ? "Cukup Berliku" : "Tepi Tidak Beraturan";
+  $("#abcd-b-val").textContent = borderLbl;
+  $("#abcd-b-sub").textContent = `Compactness ${fmtId(comp, 2)} · Rasio ${fmtId(vec[8], 2)}×`;
+
+  const nCol = Math.round(vec[33]);
+  const colSpread = vec[30];
+  const colorLbl = nCol <= 2 && colSpread < 0.16 ? "Warna Seragam" : nCol >= 3 || colSpread >= 0.22 ? "Multi-Warna" : "Variasi Sedang";
+  $("#abcd-c-val").textContent = `${colorLbl} (${nCol} nada)`;
+  $("#abcd-c-sub").textContent = `Sebaran K-Means ${fmtId(colSpread, 3)}`;
+
+  $("#abcd-d-val").textContent = `${geom.areaPct.toFixed(1)}% area citra`;
+  $("#abcd-d-sub").textContent = `Kotak ${geom.bboxW} × ${geom.bboxH} px`;
+
+  // 2. Render K-Means 4-color dominant lesion palette
+  $("#kmeans-ribbon").innerHTML = palette
+    .map((p) => `<div style="width:${p.pct}%;background:${p.hex};" title="${p.hex} (${p.pct}%)"></div>`)
+    .join("");
+  $("#kmeans-swatches").innerHTML = palette
+    .map((p) => `<span class="km-swatch"><i class="km-dot" style="background:${p.hex}"></i>${p.hex.toUpperCase()} · ${p.pct}%</span>`)
+    .join("");
+  $("#kmeans-note").textContent = `${geom.areaPx.toLocaleString("id-ID")} piksel di dalam mask U-Net`;
+
+  // 3. Evaluate Risk Binary + 7-Class Top-3 + K-Means Cluster (Tabular MLP < 0.1 ms)
+  if (!state.classifiers) {
+    $("#risk-label").textContent = "Memuat model klasifikasi…";
+    return;
+  }
+  const clf = state.classifiers;
+  const binProbs = evalTabularMlpJS(clf.binary_risk, vec);
+  const riskP = binProbs[1];
+  const thr = clf.binary_risk.threshold || 0.5;
+  const isHigh = riskP >= thr;
+
+  const rBanner = $("#risk-banner");
+  rBanner.classList.toggle("high", isHigh);
+  rBanner.classList.toggle("low", !isHigh);
+  $("#risk-label").textContent = isHigh
+    ? "Perlu Evaluasi Dokter (Curiga Risiko Tinggi)"
+    : "Risiko Visual Rendah (Cenderung Jinak)";
+  $("#risk-pct").textContent = `${(riskP * 100).toFixed(1)}%`;
+  $("#risk-bar").style.width = `${Math.min(100, Math.max(3, riskP * 100)).toFixed(1)}%`;
+
+  const mcProbs = evalTabularMlpJS(clf.multiclass_dx, vec);
+  const ranked = clf.multiclass_dx.classes
+    .map((code, idx) => ({ code, prob: mcProbs[idx], info: DX_INFO[code] || { name: code, risk: false } }))
+    .sort((a, b) => b.prob - a.prob)
+    .slice(0, 3);
+
+  $("#top3-dx-list").innerHTML = ranked.map((r, i) => `
+    <div class="top3-row rank-${i + 1}${r.info.risk ? " is-risk" : ""}">
+      <div class="top3-name"><em>${r.code}</em>${r.info.name}</div>
+      <div class="top3-pct">${(r.prob * 100).toFixed(1)}%</div>
+      <div class="top3-bar"><span style="width:${Math.max(2, r.prob * 100).toFixed(1)}%"></span></div>
+    </div>
+  `).join("");
+
+  const cl = evalClusterK4JS(clf, vec);
+  $("#cluster-label").textContent = `${cl.label} (riwayat risiko klaster: ${cl.riskPct}%)`;
+}
+
+function schedulePostSegUpdate(immediate = false) {
+  clearTimeout(abcdTimer);
+  if (immediate) {
+    updatePostSegAnalysisCard();
+  } else {
+    abcdTimer = setTimeout(updatePostSegAnalysisCard, 70);
+  }
+}
+
 // ---- LAZY ONNX RUNTIME WEB LOADER (CLIENT-SIDE CUSTOM UPLOAD INFERENCE) ----
 function ensureOrtLoaded() {
   if (window.ort) return Promise.resolve(window.ort);
@@ -463,6 +930,7 @@ function recomputeAndDrawAll() {
   updateSummaryTable(gtMask, otsuMask, normMask, revMask);
   drawThresholdSparkline();
   updateGroupBadges();
+  schedulePostSegUpdate(false);
 }
 
 function drawCrosshair(ctx, cw, ch, xy) {
@@ -573,13 +1041,14 @@ function updateSummaryTable(gt, otsu, norm, rev) {
     const bestDice = Math.max(mN.dice, mR.dice);
     const diffOtsu = bestDice - mO.dice;
     const sign = diffOtsu >= 0 ? "+" : "";
+    const pctMatch = (bestDice * 100).toFixed(1).replace(".", ",");
     $("#verdict-banner").innerHTML =
-      `<strong>${bestModel}</strong> mencatat skor tertinggi pada spesimen ini ` +
+      `Batas lesi <strong>${bestModel}</strong> cocok <strong>${pctMatch}%</strong> terhadap acuan dermatolog ` +
       `(Dice <strong>${fmtId(bestDice, 3)}</strong>, selisih <strong>${sign}${fmtId(diffOtsu, 3)}</strong> dari Otsu).`;
   } else {
     const extra = state.data.note ? ` ${state.data.note}` : "";
     $("#verdict-banner").innerHTML =
-      `Segmentasi citra unggahan selesai (${state.raw.w}×${state.raw.h}). U-Net Normal menandai <strong>${mN.areaPct.toFixed(1)}%</strong> area citra sebagai lesi.${extra}`;
+      `Segmentasi selesai (${state.raw.w}×${state.raw.h}). U-Net Normal menandai <strong>${mN.areaPct.toFixed(1)}%</strong> area citra sebagai lesi — lihat profil ABCD &amp; indikasi risiko di bawah.${extra}`;
   }
 
   $("#q-stat-gt").textContent = state.data.has_ground_truth ? `Area ${state.data.gt_area_pct}%` : "RGB Asli";
@@ -1046,6 +1515,9 @@ function applyLoadedSampleToUI(d, w, h, rgbImg, rawObj, pipeSrcsOrBuilder) {
 
   $("#active-title").textContent = d.meta.image_id;
   $("#active-dx").textContent = d.meta.dx;
+  const dxInf = DX_INFO[d.meta.dx] || { name: d.meta.dx, risk: null };
+  const riskTag = dxInf.risk === true ? " · Kelompok Risiko Tinggi (Data Uji)" : dxInf.risk === false ? " · Kelompok Jinak (Data Uji)" : "";
+  $("#active-dx-full").textContent = `${dxInf.name}${riskTag}`;
   $("#quick-facts").innerHTML = `
     <span>Resolusi<strong>${w} × ${h}</strong></span>
     <span>Ambang Otsu<strong>T = ${d.preprocessing.otsu_thresh}</strong></span>
@@ -1084,6 +1556,7 @@ function applyLoadedSampleToUI(d, w, h, rgbImg, rawObj, pipeSrcsOrBuilder) {
   }
 
   recomputeAndDrawAll();
+  schedulePostSegUpdate(true);
 }
 
 function extractAtlasPair(atlasImg, seed, w, h) {
@@ -1401,6 +1874,142 @@ async function loadBenchmarkTab() {
 
   renderInteractiveCurve();
   renderDumbbellDx(s);
+  if (state.summaryData.post_seg) {
+    renderPostSegBenchmark(state.summaryData.post_seg, state.summaryData.pca_points || []);
+  }
+}
+
+function renderPostSegBenchmark(ps, pcaPoints) {
+  const bSel = ps.binary_risk.selected_model;
+  const bRes = ps.binary_risk.benchmarks[bSel].test;
+  const bOtsu = ps.binary_risk.otsu_mask_ablation_test;
+  const mSel = ps.multiclass_dx.selected_model;
+  const mRes = ps.multiclass_dx.benchmarks[mSel].test;
+  const mOtsu = ps.multiclass_dx.otsu_mask_ablation_test;
+  const cProfs = ps.clustering.profiles;
+
+  $("#postseg-highlights").innerHTML = `
+    <div class="kpi-tile">
+      <div class="kpi-val c-teal">${fmtId(bRes.roc_auc)}</div>
+      <div class="kpi-lbl">ROC-AUC Risiko Biner</div>
+      <div class="kpi-sub">Bal.Acc ${(bRes.balanced_accuracy * 100).toFixed(1)}% · +${fmtId(bRes.roc_auc - bOtsu.roc_auc)} vs Otsu</div>
+    </div>
+    <div class="kpi-tile">
+      <div class="kpi-val">${(mRes.top3_accuracy * 100).toFixed(1)}%</div>
+      <div class="kpi-lbl">Top-3 Akurasi 7 Kelas</div>
+      <div class="kpi-sub">Top-1 ${(mRes.top1_accuracy * 100).toFixed(1)}% · Macro-F1 ${fmtId(mRes.macro_f1)}</div>
+    </div>
+    <div class="kpi-tile">
+      <div class="kpi-val c-teal">+${fmtId(mRes.macro_f1 - mOtsu.macro_f1)}</div>
+      <div class="kpi-lbl">Lonjakan Macro-F1 (U-Net)</div>
+      <div class="kpi-sub">Mask U-Net vs Otsu (${fmtId(mOtsu.macro_f1)})</div>
+    </div>
+    <div class="kpi-tile">
+      <div class="kpi-val c-amber">${cProfs[0].high_risk_pct}% → ${cProfs[cProfs.length - 1].high_risk_pct}%</div>
+      <div class="kpi-lbl">Gradien Risiko Klaster K=4</div>
+      <div class="kpi-sub">Klaster 1 (Jinak) vs Klaster 4 (Ireguler)</div>
+    </div>
+  `;
+
+  const binRows = Object.entries(ps.binary_risk.benchmarks).map(([name, obj]) => {
+    const t = obj.test;
+    return `<tr class="${name === bSel ? "hl" : ""}">
+      <td>${name} (Mask U-Net)</td>
+      <td class="num">${fmtId(t.roc_auc)}</td>
+      <td class="num">${(t.balanced_accuracy * 100).toFixed(1)}%</td>
+      <td class="num">${(t.sensitivity_high_risk * 100).toFixed(1)}%</td>
+      <td class="num">${(t.specificity_benign * 100).toFixed(1)}%</td>
+      <td class="num">${fmtId(t.f1_high_risk)}</td>
+    </tr>`;
+  });
+  binRows.push(`<tr>
+    <td><em>Ablasi: ${bSel} (Mask Otsu)</em></td>
+    <td class="num">${fmtId(bOtsu.roc_auc)}</td>
+    <td class="num">${(bOtsu.balanced_accuracy * 100).toFixed(1)}%</td>
+    <td class="num">${(bOtsu.sensitivity_high_risk * 100).toFixed(1)}%</td>
+    <td class="num">${(bOtsu.specificity_benign * 100).toFixed(1)}%</td>
+    <td class="num">${fmtId(bOtsu.f1_high_risk)}</td>
+  </tr>`);
+  $("#postseg-bin-tbody").innerHTML = binRows.join("");
+
+  const mcRows = Object.entries(ps.multiclass_dx.benchmarks).map(([name, obj]) => {
+    const t = obj.test;
+    return `<tr class="${name === mSel ? "hl" : ""}">
+      <td>${name} (Mask U-Net)</td>
+      <td class="num">${(t.top1_accuracy * 100).toFixed(1)}%</td>
+      <td class="num">${(t.top3_accuracy * 100).toFixed(1)}%</td>
+      <td class="num">${(t.balanced_accuracy * 100).toFixed(1)}%</td>
+      <td class="num">${fmtId(t.macro_f1)}</td>
+    </tr>`;
+  });
+  mcRows.push(`<tr>
+    <td><em>Ablasi: ${mSel} (Mask Otsu)</em></td>
+    <td class="num">${(mOtsu.top1_accuracy * 100).toFixed(1)}%</td>
+    <td class="num">${(mOtsu.top3_accuracy * 100).toFixed(1)}%</td>
+    <td class="num">${(mOtsu.balanced_accuracy * 100).toFixed(1)}%</td>
+    <td class="num">${fmtId(mOtsu.macro_f1)}</td>
+  </tr>`);
+  $("#postseg-mc-tbody").innerHTML = mcRows.join("");
+
+  const clColors = ["#0d6e6e", "#2563eb", "#d97706", "#dc2626"];
+  $("#cluster-prof-tbody").innerHTML = cProfs.map((p, i) => `
+    <tr>
+      <td><i class="dot" style="background:${clColors[i]}"></i>${p.label}</td>
+      <td class="num">${p.count}</td>
+      <td class="num">${fmtId(p.mean_asym, 3)}</td>
+      <td class="num">${fmtId(p.mean_compactness, 2)}</td>
+      <td class="num"><strong>${p.high_risk_pct}%</strong></td>
+    </tr>
+  `).join("");
+
+  // 2D PCA scatter plot for all 1,017 test images
+  if (pcaPoints.length) {
+    const xs = pcaPoints.map((p) => p[0]), ys = pcaPoints.map((p) => p[1]);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    const W = 460, H = 220, pad = 22;
+    const mx = (v) => pad + ((v - minX) / Math.max(1e-6, maxX - minX)) * (W - 2 * pad);
+    const my = (v) => H - pad - ((v - minY) / Math.max(1e-6, maxY - minY)) * (H - 2 * pad);
+    const dots = pcaPoints.map((p) =>
+      `<circle cx="${mx(p[0]).toFixed(1)}" cy="${my(p[1]).toFixed(1)}" r="2.7" fill="${clColors[p[2]]}" opacity="0.65"><title>${p[5]} (${p[4].toUpperCase()}) · Klaster ${p[2] + 1}</title></circle>`
+    ).join("");
+    const ev = ps.clustering.pca_explained_var || [0, 0];
+    $("#pca-cluster-svg").innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="background:#faf9f6;border:1px solid #e2ded6;border-radius:8px;">
+        <line x1="${pad}" y1="${H - pad}" x2="${W - pad}" y2="${H - pad}" stroke="#c4beb3" stroke-width="1"/>
+        <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${H - pad}" stroke="#c4beb3" stroke-width="1"/>
+        ${dots}
+        <text x="${W / 2}" y="${H - 5}" fill="#3f3f46" font-size="10" font-weight="600" text-anchor="middle" font-family="JetBrains Mono">PC1 (${(ev[0] * 100).toFixed(1)}% var) vs PC2 (${(ev[1] * 100).toFixed(1)}% var) · 1.017 Citra Uji</text>
+      </svg>
+    `;
+  }
+
+  // 7x7 Confusion Matrix heatmap table
+  const cm = mRes.confusion_matrix;
+  const cls = ps.multiclass_dx.classes;
+  const header = `<tr><th>Asli \\ Pred</th>${cls.map((c) => `<th>${c.toUpperCase()}</th>`).join("")}<th>Recall</th></tr>`;
+  const body = cm.map((row, ri) => {
+    const rowSum = Math.max(1, row.reduce((a, b) => a + b, 0));
+    const cells = row.map((v, ci) => {
+      const ratio = v / rowSum;
+      const bg = ri === ci
+        ? `rgba(13, 110, 110, ${(0.12 + ratio * 0.65).toFixed(2)})`
+        : v > 0 ? `rgba(180, 83, 9, ${(0.06 + ratio * 0.45).toFixed(2)})` : "transparent";
+      const fg = ri === ci && ratio > 0.55 ? "#ffffff" : "#18181b";
+      return `<td class="${ri === ci ? "diag" : ""}" style="background:${bg};color:${fg}">${v}</td>`;
+    }).join("");
+    const rec = ((row[ri] / rowSum) * 100).toFixed(1);
+    return `<tr><th>${cls[ri].toUpperCase()}</th>${cells}<td><strong>${rec}%</strong></td></tr>`;
+  }).join("");
+  $("#cm7-heatmap").innerHTML = `<table class="cm-table"><thead>${header}</thead><tbody>${body}</tbody></table>`;
+}
+
+async function loadClassifiers() {
+  try {
+    const res = await fetch(IS_STATIC ? "./data/classifiers.json" : "/api/classifiers");
+    if (res.ok) state.classifiers = await res.json();
+  } catch (err) {
+    console.warn("Classifier load warning:", err);
+  }
 }
 
 // ---- NAVIGATION & EXPANDABLE DRAWER LOGIC ----
@@ -1466,6 +2075,7 @@ function setRenderStyle(style) {
   state.style = style;
   $$("#render-style-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.style === style));
   recomputeAndDrawAll();
+  schedulePostSegUpdate(true);
 }
 $$("#render-style-switch .seg-btn").forEach((b) => b.addEventListener("click", () => { if (!b.disabled) setRenderStyle(b.dataset.style); }));
 
@@ -1504,11 +2114,13 @@ $("#thresh-slider").addEventListener("input", (e) => {
   state.threshold = Number(e.target.value);
   $("#thresh-val").textContent = fmtId(state.threshold, 2);
   recomputeAndDrawAll();
+  schedulePostSegUpdate(true);
 });
 $("#alpha-slider").addEventListener("input", (e) => {
   state.alpha = Number(e.target.value);
   $("#alpha-val").textContent = `${Math.round(state.alpha * 100)}%`;
   recomputeAndDrawAll();
+  schedulePostSegUpdate(true);
 });
 
 $$("#seed-selector .seed-btn").forEach((b) => {
@@ -1561,6 +2173,7 @@ $("#dl-mask-normal").addEventListener("click", () => {
   dlUri(layerCanvases.normal.toDataURL("image/png"), `${state.data.meta.image_id}_unet_normal_mask_600x450.png`);
   state.style = prevStyle;
   recomputeAndDrawAll();
+  schedulePostSegUpdate(true);
 });
 
 // Upload Modal
@@ -1619,7 +2232,6 @@ document.addEventListener("keydown", (e) => {
 
 (async function boot() {
   updateGroupBadges();
-  await loadHealth();
-  await loadSamples();
+  await Promise.all([loadHealth(), loadClassifiers(), loadSamples()]);
   await fetchPrediction();
 })();
