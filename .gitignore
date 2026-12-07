@@ -6,8 +6,9 @@ __pycache__/
 *.pyo
 .pytest_cache/
 
-# Raw dataset (3+ GB; unduh dari Kaggle nightfury007/ham10000-isic2018-raw)
-data/
+# Raw dataset di root saja (3+ GB; unduh dari Kaggle nightfury007/ham10000-isic2018-raw)
+# Catatan: pakai /data/ (bukan data/) agar dist/data/ tetap ter-commit untuk Vercel!
+/data/
 
 # Large local caches & archive zips
 *.zip
