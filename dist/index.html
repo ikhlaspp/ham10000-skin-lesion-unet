@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DermaScope — Segmentasi Lesi Kulit HAM10000 (600×450)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,600;0,6..72,700;1,6..72,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <meta name="app-mode" content="static" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- CLEAN EDITORIAL HEADER -->
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        <div class="brand-title">DermaScope</div>
+        <span class="brand-sub">HAM10000 · 600×450 Tanpa Resize</span>
+      </div>
+
+      <nav class="main-nav" role="tablist">
+        <button class="nav-pill active" data-tab="viewport" role="tab">Uji Segmentasi</button>
+        <button class="nav-pill" data-tab="pipeline" role="tab">Alur Praproses</button>
+        <button class="nav-pill" data-tab="benchmark" role="tab">Hasil Riset</button>
+      </nav>
+
+      <div class="header-actions">
+        <span class="hw-chip" id="device-text">Memuat…</span>
+        <button class="btn-primary" id="btn-open-upload">+ Unggah Citra</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-shell">
+    <!-- ==================== VIEW 1: UJI SEGMENTASI ==================== -->
+    <section id="tab-viewport" class="view-section active">
+      <!-- Row 1: Calm Specimen Selector Strip -->
+      <div class="specimen-bar">
+        <div class="specimen-presets" id="preset-grid"></div>
+        <div class="specimen-bar-right">
+          <button class="btn-soft" id="btn-random">Acak Sampel</button>
+          <button class="btn-soft" id="btn-toggle-gallery" aria-expanded="false">
+            Galeri 1.017 Citra <span class="arrow">▾</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Expandable Gallery Drawer (Closed by Default) -->
+      <div class="expand-sheet hidden" id="gallery-drawer">
+        <div class="sheet-top">
+          <div class="sheet-label">Pilih dari 1.017 Citra Uji HAM10000 (Terkunci)</div>
+          <div class="gallery-controls">
+            <select id="dx-filter" aria-label="Filter kategori diagnosis">
+              <option value="all">Semua Kategori (1.017)</option>
+              <option value="nv">nv — Melanocytic Nevi (684)</option>
+              <option value="mel">mel — Melanoma (111)</option>
+              <option value="bkl">bkl — Benign Keratosis (104)</option>
+              <option value="bcc">bcc — Basal Cell Carc. (60)</option>
+              <option value="akiec">akiec — Actinic Keratoses (31)</option>
+              <option value="vasc">vasc — Vascular Lesions (15)</option>
+              <option value="df">df — Dermatofibroma (12)</option>
+            </select>
+            <input type="text" id="sample-search" placeholder="Cari ID citra (ISIC_…)" />
+          </div>
+        </div>
+        <div class="filmstrip-scroll" id="sample-strip"></div>
+      </div>
+
+      <!-- Row 2: Hero Split (Clean 4:3 Viewer + Informative Verdict & Table) -->
+      <div class="hero-stage-grid">
+        <!-- LEFT: BIG UNCLUTTERED OPTICAL VIEWER -->
+        <div class="viewer-card">
+          <!-- View A: Clean Split Curtain -->
+          <div id="stage-split-wrap" class="split-container">
+            <div class="canvas-viewport" id="split-viewport">
+              <canvas id="canvas-split" width="600" height="450"></canvas>
+              <canvas id="canvas-loupe" class="loupe-lens hidden" width="156" height="156"></canvas>
+              <div class="wipe-line" id="wipe-line">
+                <div class="wipe-handle" id="wipe-handle" title="Geser untuk membandingkan">‹ ›</div>
+              </div>
+              <div class="vp-badge left" id="tag-left">RGB Asli</div>
+              <div class="vp-badge right" id="tag-right">U-Net Normal</div>
+            </div>
+          </div>
+
+          <!-- View B: Clean 4-Panel Comparison Grid -->
+          <div id="stage-matrix-wrap" class="matrix-grid hidden">
+            <div class="quad-card">
+              <div class="quad-meta"><span>Ground Truth</span><strong id="q-stat-gt">—</strong></div>
+              <div class="quad-canvas-box"><canvas id="canvas-q-gt" width="300" height="225"></canvas></div>
+            </div>
+            <div class="quad-card">
+              <div class="quad-meta"><span>Threshold Otsu</span><strong class="c-slate" id="q-stat-otsu">—</strong></div>
+              <div class="quad-canvas-box"><canvas id="canvas-q-otsu" width="300" height="225"></canvas></div>
+            </div>
+            <div class="quad-card best">
+              <div class="quad-meta"><span>U-Net Normal</span><strong class="c-teal" id="q-stat-normal">—</strong></div>
+              <div class="quad-canvas-box"><canvas id="canvas-q-normal" width="300" height="225"></canvas></div>
+            </div>
+            <div class="quad-card">
+              <div class="quad-meta"><span>U-Net Reverse</span><strong class="c-amber" id="q-stat-reverse">—</strong></div>
+              <div class="quad-canvas-box"><canvas id="canvas-q-reverse" width="300" height="225"></canvas></div>
+            </div>
+          </div>
+
+          <!-- Optional Pixel Probe Strip (Hidden until user enables Inspeksi Piksel) -->
+          <div class="probe-strip hidden" id="probe-strip">
+            <span><strong>XY</strong> <em id="tel-xy">(--, --)</em></span>
+            <span><strong>Normal</strong> <em class="c-teal" id="tel-pnorm">—</em></span>
+            <span><strong>Reverse</strong> <em class="c-amber" id="tel-prev">—</em></span>
+            <span><strong>Otsu</strong> <em id="tel-otsu">—</em></span>
+            <span><strong>GT</strong> <em id="tel-gt">—</em></span>
+          </div>
+
+          <!-- Minimal 1-Row Viewer Footer Controls -->
+          <div class="viewer-toolbar">
+            <div class="seg-group" id="render-style-switch">
+              <button class="seg-btn active" data-style="overlay">Overlay</button>
+              <button class="seg-btn" data-style="contour">Kontur</button>
+              <button class="seg-btn" data-style="mask">Mask</button>
+              <button class="seg-btn" data-style="heatmap">Heatmap</button>
+              <button class="seg-btn" data-style="error" id="btn-style-error">TP/FP/FN</button>
+            </div>
+
+            <div class="seg-group" id="stage-layout-switch">
+              <button class="seg-btn active" data-layout="split">Geser</button>
+              <button class="seg-btn" data-layout="matrix">4 Panel</button>
+            </div>
+          </div>
+
+          <div class="error-legend hidden" id="tel-error-legend">
+            <span><i class="dot tp"></i>Benar (TP)</span>
+            <span><i class="dot fp"></i>Salah Deteksi (FP)</span>
+            <span><i class="dot fn"></i>Terlewat (FN)</span>
+          </div>
+        </div>
+
+        <!-- RIGHT: CALM EXECUTIVE SUMMARY & SCORE TABLE -->
+        <aside class="summary-card">
+          <div class="specimen-head">
+            <div>
+              <div class="eyebrow">SPESIMEN AKTIF</div>
+              <h1 class="specimen-id" id="active-title">Memuat…</h1>
+            </div>
+            <span class="dx-pill" id="active-dx">—</span>
+          </div>
+
+          <div class="verdict-banner" id="verdict-banner">
+            Menghitung perbandingan segmentasi pada resolusi asli 600 × 450…
+          </div>
+
+          <!-- Clean 3-Row Projector-Readable Table -->
+          <div class="score-table-wrap">
+            <div class="score-table-head">
+              <span>Metode</span>
+              <span class="num">Dice</span>
+              <span class="num">IoU</span>
+              <span class="num">Waktu</span>
+            </div>
+
+            <div class="score-row highlight">
+              <div class="s-name">
+                <i class="dot teal"></i>
+                <div>
+                  <strong>U-Net Normal</strong>
+                  <div class="mini-bar"><span class="teal" id="bar-normal"></span></div>
+                </div>
+              </div>
+              <span class="num big c-teal" id="dice-normal">—</span>
+              <span class="num" id="iou-normal">—</span>
+              <span class="num muted" id="ms-normal">—</span>
+            </div>
+
+            <div class="score-row">
+              <div class="s-name">
+                <i class="dot amber"></i>
+                <div>
+                  <strong>U-Net Reverse</strong>
+                  <div class="mini-bar"><span class="amber" id="bar-reverse"></span></div>
+                </div>
+              </div>
+              <span class="num big c-amber" id="dice-reverse">—</span>
+              <span class="num" id="iou-reverse">—</span>
+              <span class="num muted" id="ms-reverse">—</span>
+            </div>
+
+            <div class="score-row">
+              <div class="s-name">
+                <i class="dot slate"></i>
+                <div>
+                  <strong>Threshold Otsu</strong>
+                  <div class="mini-bar"><span class="slate" id="bar-otsu"></span></div>
+                </div>
+              </div>
+              <span class="num big c-slate" id="dice-otsu">—</span>
+              <span class="num" id="iou-otsu">—</span>
+              <span class="num muted" id="ms-otsu">—</span>
+            </div>
+          </div>
+
+          <div class="quick-facts" id="quick-facts">
+            <span>Resolusi <strong>600 × 450</strong></span>
+            <span>Ambang Otsu <strong>—</strong></span>
+            <span>Luas Lesi GT <strong>—</strong></span>
+          </div>
+        </aside>
+      </div>
+
+      <!-- Row 3: Unified Simple Expandable Option Groups (1 Click Open/Close) -->
+      <div class="options-bar">
+        <span class="options-label">Opsi &amp; Alat:</span>
+        <div class="options-triggers" id="drawer-triggers">
+          <button class="opt-pill" data-drawer="calib">
+            <span>Kalibrasi &amp; Seed</span>
+            <em id="badge-calib">T 0,50 · Seed 42</em>
+            <i class="arrow">▾</i>
+          </button>
+          <button class="opt-pill" data-drawer="layers">
+            <span>Layer &amp; Inspeksi</span>
+            <em id="badge-layers">RGB vs Normal</em>
+            <i class="arrow">▾</i>
+          </button>
+          <button class="opt-pill" data-drawer="export">
+            <span>Metrik Lengkap &amp; Ekspor</span>
+            <em>Info · PNG</em>
+            <i class="arrow">▾</i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Unified Expandable Drawer Panels (Only 1 active at a time = ultra-clean!) -->
+      <div class="expand-sheet hidden" id="drawer-calib">
+        <div class="drawer-3col">
+          <div class="drawer-block">
+            <div class="field-head">
+              <label for="thresh-slider">Ambang Probabilitas (T)</label>
+              <strong class="c-teal" id="thresh-val">0,50</strong>
+            </div>
+            <input type="range" id="thresh-slider" min="0.05" max="0.95" step="0.01" value="0.50" />
+            <div class="sparkline-box" id="sparkline-box"></div>
+          </div>
+
+          <div class="drawer-block">
+            <div class="field-head">
+              <label for="alpha-slider">Opasitas Overlay</label>
+              <strong class="c-teal" id="alpha-val">42%</strong>
+            </div>
+            <input type="range" id="alpha-slider" min="0.05" max="0.85" step="0.01" value="0.42" />
+            <p class="help-text">Mengatur transparansi warna area lesi secara langsung (60 FPS) di browser tanpa memuat ulang model.</p>
+          </div>
+
+          <div class="drawer-block">
+            <div class="field-head">
+              <label>Seed Checkpoint (50 Epoch)</label>
+              <span class="muted">3 Run Setara</span>
+            </div>
+            <div class="seed-row" id="seed-selector">
+              <button class="seed-btn active" data-seed="42">Seed 42</button>
+              <button class="seed-btn" data-seed="123">Seed 123</button>
+              <button class="seed-btn" data-seed="2026">Seed 2026</button>
+            </div>
+            <p class="help-text">Bandingkan konsistensi prediksi dari 3 bobot inisialisasi independen.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="expand-sheet hidden" id="drawer-layers">
+        <div class="drawer-3col">
+          <div class="drawer-block">
+            <label class="select-label">
+              <span>Layer Sisi Kiri (Mode Geser)</span>
+              <select id="select-left-layer">
+                <option value="rgb" selected>Citra Asli RGB</option>
+                <option value="gt">Ground Truth</option>
+                <option value="otsu">Threshold Otsu</option>
+                <option value="normal">U-Net Normal</option>
+                <option value="reverse">U-Net Reverse</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="drawer-block">
+            <label class="select-label">
+              <span>Layer Sisi Kanan (Mode Geser)</span>
+              <select id="select-right-layer">
+                <option value="normal" selected>U-Net Normal</option>
+                <option value="reverse">U-Net Reverse</option>
+                <option value="otsu">Threshold Otsu</option>
+                <option value="gt">Ground Truth</option>
+                <option value="rgb">Citra Asli RGB</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="drawer-block">
+            <div class="field-head"><label>Alat Bantu Presentasi</label></div>
+            <div class="tool-buttons">
+              <button class="btn-soft" id="btn-swap-layers">⇄ Tukar Kiri/Kanan</button>
+              <button class="btn-soft" id="btn-loupe">Loupe 2.5×: Mati</button>
+              <button class="btn-soft" id="btn-toggle-probe">Inspeksi Piksel: Mati</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="expand-sheet hidden" id="drawer-export">
+        <div class="drawer-2col">
+          <div class="drawer-block">
+            <div class="field-head"><label>Rincian Precision, Recall &amp; Metadata</label></div>
+            <div class="detail-metrics-mini">
+              <div><span>U-Net Normal</span><strong id="detail-pr-normal">—</strong></div>
+              <div><span>U-Net Reverse</span><strong id="detail-pr-reverse">—</strong></div>
+              <div><span>Threshold Otsu</span><strong id="detail-pr-otsu">—</strong></div>
+            </div>
+            <div class="dossier-chips" id="dossier-meta"></div>
+          </div>
+
+          <div class="drawer-block">
+            <div class="field-head"><label>Simpan Gambar &amp; Pintasan Keyboard</label></div>
+            <div class="export-actions">
+              <button class="btn-primary" id="dl-canvas">Unduh Kanvas PNG</button>
+              <button class="btn-soft" id="dl-mask-normal">Unduh Mask Normal</button>
+            </div>
+            <div class="shortcuts-note">
+              <kbd>←</kbd> <kbd>→</kbd> Ganti sampel &nbsp;·&nbsp; <kbd>1</kbd>–<kbd>5</kbd> Mode tampilan &nbsp;·&nbsp; <kbd>L</kbd> Loupe &nbsp;·&nbsp; <kbd>M</kbd> Geser / 4 Panel
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: ALUR PRAPROSES PCD ==================== -->
+    <section id="tab-pipeline" class="view-section">
+      <div class="editorial-intro">
+        <div>
+          <div class="eyebrow">PENGOLAHAN CITRA DIGITAL · RESOLUSI ASLI 600 × 450 (TANPA RESIZE)</div>
+          <h1 class="section-title">Tahapan Praproses Citra</h1>
+        </div>
+        <div class="param-pills" id="prep-param-chips"></div>
+      </div>
+
+      <div class="steps-grid">
+        <article class="step-card">
+          <div class="step-img"><img id="pipe-orig" alt="Citra Asli RGB" /></div>
+          <div class="step-info">
+            <span class="step-num">01 · NATIVE 4:3</span>
+            <h3>Citra Asli RGB</h3>
+            <p>Dimensi asli 600×450 dipertahankan penuh tanpa resize agar rasio aspek lesi tidak terdistorsi.</p>
+          </div>
+        </article>
+        <article class="step-card">
+          <div class="step-img"><img id="pipe-gray" alt="Grayscale" /></div>
+          <div class="step-info">
+            <span class="step-num">02 · BGR2GRAY</span>
+            <h3>Konversi Grayscale</h3>
+            <p>Menyederhanakan 3 kanal warna menjadi 1 kanal intensitas luminansi uint8 (0–255).</p>
+          </div>
+        </article>
+        <article class="step-card">
+          <div class="step-img"><img id="pipe-median" alt="Median Filter" /></div>
+          <div class="step-info">
+            <span class="step-num">03 · medianBlur(5)</span>
+            <h3>Median Filter 5 × 5</h3>
+            <p>Meredam rambut tipis dan derau impuls lokal sambil mempertahankan posisi tepi lesi.</p>
+          </div>
+        </article>
+        <article class="step-card">
+          <div class="step-img"><img id="pipe-stretched" alt="Histogram Stretching" /></div>
+          <div class="step-info">
+            <span class="step-num">04 · P2–P98 CLIP</span>
+            <h3>Histogram Stretching</h3>
+            <p>Meregangkan rentang persentil ke-2 sampai ke-98 tiap citra ke skala penuh 0–255.</p>
+          </div>
+        </article>
+        <article class="step-card">
+          <div class="step-img"><img id="pipe-otsu" alt="Threshold Otsu" /></div>
+          <div class="step-info">
+            <span class="step-num">05 · OTSU | INV</span>
+            <h3>Segmentasi Otsu</h3>
+            <p>Baseline tanpa pelatihan: mencari ambang global otomatis untuk memisahkan piksel gelap.</p>
+          </div>
+        </article>
+        <article class="step-card">
+          <div class="step-img"><img id="pipe-masked" alt="Masking RGB" /></div>
+          <div class="step-info">
+            <span class="step-num">06 · BITWISE_AND</span>
+            <h3>Masking RGB Otsu</h3>
+            <p>Menampilkan hasil pemotongan area kandidat lesi oleh mask biner Otsu pada citra asli.</p>
+          </div>
+        </article>
+      </div>
+
+      <div class="options-bar" style="margin-top: 18px;">
+        <span class="options-label">Analisis Distribusi:</span>
+        <button class="opt-pill" id="btn-toggle-hist">
+          <span>Histogram Intensitas 3 Tahap</span>
+          <em id="hist-hover-readout">Klik untuk buka</em>
+          <i class="arrow">▾</i>
+        </button>
+      </div>
+      <div class="expand-sheet hidden" id="hist-drawer">
+        <div class="hist-grid" id="interactive-histograms"></div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: HASIL RISET (BENCHMARK) ==================== -->
+    <section id="tab-benchmark" class="view-section">
+      <div class="editorial-intro">
+        <div>
+          <div class="eyebrow">EVALUASI PENELITIAN PENUH · 1.017 CITRA UJI · 747 LESI UNIK · A100 GPU</div>
+          <h1 class="section-title">Perbandingan Komparatif 3 Metode</h1>
+        </div>
+        <div class="seg-group" id="bench-subnav">
+          <button class="seg-btn active" data-bpanel="tables">Ringkasan Tabel</button>
+          <button class="seg-btn" data-bpanel="curves">Kurva 50 Epoch</button>
+          <button class="seg-btn" data-bpanel="dx">7 Kelas Diagnosis</button>
+        </div>
+      </div>
+
+      <!-- 4 Clean Key Findings -->
+      <div class="kpi-strip" id="dash-kpis"></div>
+
+      <!-- Sub-panel A: Tables -->
+      <div class="bench-panel active" id="bpanel-tables">
+        <div class="bench-2col">
+          <div class="paper-card">
+            <div class="eyebrow">TABEL 4.7</div>
+            <h2 class="card-h">Hasil Uji Akhir (Resolusi Asli 450 × 600)</h2>
+            <div class="tbl-scroll">
+              <table class="clean-table">
+                <thead>
+                  <tr>
+                    <th>Indikator</th>
+                    <th class="num">Otsu</th>
+                    <th class="num">U-Net Normal</th>
+                    <th class="num">U-Net Reverse</th>
+                  </tr>
+                </thead>
+                <tbody id="dash-main-tbody"></tbody>
+              </table>
+            </div>
+            <p class="table-footnote">Kedua arsitektur U-Net dilatih 100% setara pada NVIDIA A100-SXM4-40GB, batch size 8, 50 epoch, BF16 AMP tanpa resize.</p>
+          </div>
+
+          <div class="paper-card">
+            <div class="eyebrow">TABEL 4.5 &amp; 4.6</div>
+            <h2 class="card-h">Stabilitas 3 Seed Pelatihan</h2>
+            <div class="tbl-scroll">
+              <table class="clean-table">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th class="num">Seed</th>
+                    <th class="num">Best Ep</th>
+                    <th class="num">Dice</th>
+                    <th class="num">IoU</th>
+                    <th class="num">Menit</th>
+                  </tr>
+                </thead>
+                <tbody id="dash-seed-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sub-panel B: 50-Epoch Convergence Curve -->
+      <div class="bench-panel" id="bpanel-curves">
+        <div class="paper-card">
+          <div class="card-top-row">
+            <div>
+              <div class="eyebrow">DINAMIKA PELATIHAN · RERATA ± SD 3 SEED</div>
+              <h2 class="card-h">Kurva Konvergensi 50 Epoch</h2>
+            </div>
+            <div class="seg-group" id="curve-metric-switch">
+              <button class="seg-btn active" data-cm="dice">Mean Dice Validasi</button>
+              <button class="seg-btn" data-cm="bce">Binary Cross-Entropy</button>
+            </div>
+          </div>
+          <div class="curve-readout" id="curve-readout">Arahkan kursor pada grafik untuk membaca nilai tiap epoch (1–50).</div>
+          <div id="interactive-curve-svg"></div>
+        </div>
+      </div>
+
+      <!-- Sub-panel C: 7 Diagnosis Classes -->
+      <div class="bench-panel" id="bpanel-dx">
+        <div class="paper-card">
+          <div class="card-top-row">
+            <div>
+              <div class="eyebrow">ANALISIS SUBKELOMPOK · 7 KATEGORI DIAGNOSIS (dx)</div>
+              <h2 class="card-h">Lompatan Mean Dice: Otsu → U-Net Normal &amp; Reverse</h2>
+            </div>
+            <div class="legend-inline">
+              <span><i class="dot slate"></i>Otsu</span>
+              <span><i class="dot teal"></i>U-Net Normal</span>
+              <span><i class="dot amber"></i>U-Net Reverse</span>
+            </div>
+          </div>
+          <div id="dumbbell-dx-svg"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- UPLOAD MODAL -->
+  <div class="modal-backdrop hidden" id="upload-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">UJI CITRA MANDIRI</div>
+          <h2>Unggah Citra Lesi Kulit</h2>
+        </div>
+        <button class="btn-icon" id="btn-close-upload" aria-label="Tutup">×</button>
+      </div>
+
+      <div class="drop-zone" id="dropzone">
+        <input type="file" id="file-input" accept="image/*" hidden />
+        <div class="drop-title">Klik atau seret berkas JPG / PNG ke sini</div>
+        <div class="drop-desc">Diproses langsung pada resolusi asli (tanpa resize): Grayscale → Median 5×5 → Stretching P2–P98</div>
+        <div class="drop-file hidden" id="uploaded-chip"></div>
+      </div>
+
+      <div class="gt-row">
+        <label class="gt-link" for="gt-input">
+          + Lampirkan mask ground truth biner (opsional untuk skor Dice/IoU)
+          <input type="file" id="gt-input" accept="image/*" hidden />
+        </label>
+        <span class="muted" id="gt-status">Belum ada mask terlampir</span>
+      </div>
+
+      <div class="modal-foot">
+        <button class="btn-soft" id="btn-cancel-upload">Batal</button>
+        <button class="btn-primary" id="btn-submit-upload" disabled>Proses Segmentasi</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

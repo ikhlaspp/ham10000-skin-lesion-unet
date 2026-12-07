@@ -1,3 +1,6 @@
+const IS_STATIC = document.querySelector('meta[name="app-mode"]')?.content === "static";
+const ORT_CDN_BASE = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
+
 const state = {
   layout: "split",       // split | matrix
   style: "overlay",      // overlay | contour | mask | heatmap | error
@@ -15,11 +18,15 @@ const state = {
   pendingFile: null,
   pendingGtFile: null,
   samples: [],
+  staticSamplesCatalog: null,
   data: null,
   raw: null,
   summaryData: null,
   curveMetric: "dice",
 };
+
+const ortSessions = { normal: null, reverse: null };
+let ortLoadPromise = null;
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
@@ -74,6 +81,46 @@ function decodeB64U8(b64) {
   return arr;
 }
 
+function loadImageEl(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = (e) => reject(new Error(`Gagal memuat gambar: ${src}`));
+    img.src = src;
+  });
+}
+
+async function loadGrayPngToU8(url, w, h, binarize = false) {
+  const img = await loadImageEl(url);
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const ctx = c.getContext("2d");
+  ctx.drawImage(img, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const out = new Uint8Array(w * h);
+  if (binarize) {
+    for (let i = 0; i < out.length; i++) out[i] = rgba[i * 4] > 127 ? 1 : 0;
+  } else {
+    for (let i = 0; i < out.length; i++) out[i] = rgba[i * 4];
+  }
+  return out;
+}
+
+function u8GrayToDataUrl(grayU8, w, h) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const ctx = c.getContext("2d");
+  const imgData = ctx.createImageData(w, h);
+  const d = imgData.data;
+  for (let i = 0; i < grayU8.length; i++) {
+    const v = grayU8[i], o = i * 4;
+    d[o] = v; d[o + 1] = v; d[o + 2] = v; d[o + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return c.toDataURL("image/png");
+}
+
 function updateGroupBadges() {
   const lTxt = `${LAYER_SHORT[state.leftLayer]} vs ${LAYER_SHORT[state.rightLayer]}`;
   $("#badge-layers").textContent = state.loupe ? `${lTxt} · Loupe` : lTxt;
@@ -105,6 +152,160 @@ const HEAT_LUT = (() => {
   }
   return lut;
 })();
+
+// ---- CLIENT-SIDE EXACT PCD PIPELINE (FOR STATIC CUSTOM UPLOAD) ----
+function jsPreprocessAndOtsu(rgba, w, h) {
+  const n = w * h;
+  // 1. Grayscale uint8 (OpenCV BT.601 formula)
+  const gray = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = i * 4;
+    gray[i] = Math.min(255, Math.round(0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2]));
+  }
+
+  // 2. Exact Median Filter 5x5 (BORDER_REPLICATE + fast 256-bin sliding histogram)
+  const median = new Uint8Array(n);
+  const hist = new Uint16Array(256);
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+  for (let y = 0; y < h; y++) {
+    hist.fill(0);
+    // Init 5x5 window centered at x=0
+    for (let dy = -2; dy <= 2; dy++) {
+      const ry = clamp(y + dy, 0, h - 1) * w;
+      for (let dx = -2; dx <= 2; dx++) {
+        hist[gray[ry + clamp(dx, 0, w - 1)]]++;
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      if (x > 0) {
+        const xOut = clamp(x - 3, 0, w - 1);
+        const xIn = clamp(x + 2, 0, w - 1);
+        for (let dy = -2; dy <= 2; dy++) {
+          const ry = clamp(y + dy, 0, h - 1) * w;
+          hist[gray[ry + xOut]]--;
+          hist[gray[ry + xIn]]++;
+        }
+      }
+      // Find 13th smallest pixel (index 12 in 0..24)
+      let acc = 0, medVal = 0;
+      for (let b = 0; b < 256; b++) {
+        acc += hist[b];
+        if (acc >= 13) { medVal = b; break; }
+      }
+      median[y * w + x] = medVal;
+    }
+  }
+
+  // 3. Histogram Stretching P2-P98
+  const mHist = new Uint32Array(256);
+  for (let i = 0; i < n; i++) mHist[median[i]]++;
+  const pctAt = (pct) => {
+    const target = (pct / 100) * (n - 1);
+    const loIdx = Math.floor(target), hiIdx = Math.ceil(target);
+    let acc = 0, vLo = 0, vHi = 255, gotLo = false;
+    for (let b = 0; b < 256; b++) {
+      acc += mHist[b];
+      if (!gotLo && acc > loIdx) { vLo = b; gotLo = true; }
+      if (acc > hiIdx) { vHi = b; break; }
+    }
+    return vLo + (target - loIdx) * (vHi - vLo);
+  };
+  const p2 = pctAt(2), p98 = pctAt(98);
+  const denom = p98 - p2;
+  const stretched = new Uint8Array(n);
+  if (denom <= 0) {
+    stretched.set(median);
+  } else {
+    const scale = 255.0 / denom;
+    for (let i = 0; i < n; i++) {
+      const v = Math.round((median[i] - p2) * scale);
+      stretched[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+  }
+
+  // 4. Otsu Threshold (THRESH_BINARY_INV)
+  const sHist = new Uint32Array(256);
+  for (let i = 0; i < n; i++) sHist[stretched[i]]++;
+  let sumAll = 0;
+  for (let i = 0; i < 256; i++) sumAll += i * sHist[i];
+  let wB = 0, sumB = 0, maxVar = -1, otsuT = 127;
+  for (let t = 0; t < 256; t++) {
+    wB += sHist[t];
+    if (wB === 0) continue;
+    const wF = n - wB;
+    if (wF === 0) break;
+    sumB += t * sHist[t];
+    const mB = sumB / wB;
+    const mF = (sumAll - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > maxVar) { maxVar = between; otsuT = t; }
+  }
+  const otsuBin = new Uint8Array(n);
+  for (let i = 0; i < n; i++) otsuBin[i] = stretched[i] <= otsuT ? 1 : 0;
+
+  const bin64 = (arr) => {
+    const out = new Array(64).fill(0);
+    for (let i = 0; i < arr.length; i++) out[arr[i] >> 2]++;
+    return out;
+  };
+
+  return {
+    gray, median, stretched, otsuBin, otsuT, p2, p98,
+    hist_gray: bin64(gray),
+    hist_median: bin64(median),
+    hist_stretched: bin64(stretched),
+  };
+}
+
+// ---- LAZY ONNX RUNTIME WEB LOADER (CLIENT-SIDE CUSTOM UPLOAD INFERENCE) ----
+function ensureOrtLoaded() {
+  if (window.ort) return Promise.resolve(window.ort);
+  if (ortLoadPromise) return ortLoadPromise;
+  ortLoadPromise = new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = `${ORT_CDN_BASE}ort.min.js`;
+    s.onload = () => {
+      window.ort.env.wasm.wasmPaths = ORT_CDN_BASE;
+      window.ort.env.wasm.numThreads = 1;
+      resolve(window.ort);
+    };
+    s.onerror = () => reject(new Error("Gagal memuat onnxruntime-web dari CDN."));
+    document.head.appendChild(s);
+  });
+  return ortLoadPromise;
+}
+
+async function getOrtSession(variant) {
+  if (ortSessions[variant]) return ortSessions[variant];
+  const ort = await ensureOrtLoaded();
+  const modelUrl = `./models/unet_${variant}_seed42.onnx`;
+  // Prefer WebGPU if available, otherwise universal WASM CPU
+  const providers = navigator.gpu ? ["webgpu", "wasm"] : ["wasm"];
+  try {
+    ortSessions[variant] = await ort.InferenceSession.create(modelUrl, { executionProviders: providers });
+  } catch {
+    ortSessions[variant] = await ort.InferenceSession.create(modelUrl, { executionProviders: ["wasm"] });
+  }
+  return ortSessions[variant];
+}
+
+async function runOnnxUnet(variant, stretchedU8, w, h) {
+  const ort = await ensureOrtLoaded();
+  const sess = await getOrtSession(variant);
+  const f32 = new Float32Array(w * h);
+  for (let i = 0; i < f32.length; i++) f32[i] = stretchedU8[i] / 255.0;
+  const tensor = new ort.Tensor("float32", f32, [1, 1, h, w]);
+  const t0 = performance.now();
+  const outMap = await sess.run({ input: tensor });
+  const ms = performance.now() - t0;
+  const probF32 = outMap.prob.data;
+  const probU8 = new Uint8Array(w * h);
+  for (let i = 0; i < probU8.length; i++) {
+    const v = Math.round(probF32[i] * 255.0);
+    probU8[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+  }
+  return { probU8, ms };
+}
 
 // ---- METRICS ENGINE (60 FPS CLIENT SIDE) ----
 function binarizeProb(probU8, thresh) {
@@ -339,7 +540,7 @@ function updateSummaryTable(gt, otsu, norm, rev) {
   const mR = calcMetrics(gt, rev);
 
   const fillRow = (prefix, m, ms) => {
-    $(`#ms-${prefix}`).textContent = `${fmtId(ms, 1)} ms`;
+    $(`#ms-${prefix}`).textContent = ms === null ? "N/A" : `${fmtId(ms, 1)} ms`;
     if (m.hasGt) {
       $(`#dice-${prefix}`).textContent = fmtId(m.dice, 3);
       $(`#iou-${prefix}`).textContent = fmtId(m.iou, 3);
@@ -357,7 +558,6 @@ function updateSummaryTable(gt, otsu, norm, rev) {
   fillRow("reverse", mR, state.data.methods.reverse.latency_ms);
   fillRow("otsu", mO, state.data.methods.otsu.latency_ms);
 
-  // Executive plain-Indonesian verdict banner
   if (mN.hasGt) {
     const bestModel = mN.dice >= mR.dice ? "U-Net Normal" : "U-Net Reverse";
     const bestDice = Math.max(mN.dice, mR.dice);
@@ -367,8 +567,9 @@ function updateSummaryTable(gt, otsu, norm, rev) {
       `<strong>${bestModel}</strong> mencatat skor tertinggi pada spesimen ini ` +
       `(Dice <strong>${fmtId(bestDice, 3)}</strong>, selisih <strong>${sign}${fmtId(diffOtsu, 3)}</strong> dari Otsu).`;
   } else {
+    const extra = state.data.note ? ` ${state.data.note}` : "";
     $("#verdict-banner").innerHTML =
-      `Segmentasi citra unggahan selesai tanpa resize. U-Net Normal menandai <strong>${mN.areaPct.toFixed(1)}%</strong> area citra sebagai lesi.`;
+      `Segmentasi citra unggahan selesai (${state.raw.w}×${state.raw.h}). U-Net Normal menandai <strong>${mN.areaPct.toFixed(1)}%</strong> area citra sebagai lesi.${extra}`;
   }
 
   $("#q-stat-gt").textContent = state.data.has_ground_truth ? `Area ${state.data.gt_area_pct}%` : "RGB Asli";
@@ -513,7 +714,7 @@ $$(".quad-canvas-box").forEach((box) => {
 // ---- INTERACTIVE HISTOGRAMS (TAB 2) ----
 function renderInteractiveHistograms(prep) {
   const specs = [
-    { title: "01 · Grayscale (600×450)", bins: prep.hist_gray, color: "#52525b" },
+    { title: "01 · Grayscale", bins: prep.hist_gray, color: "#52525b" },
     { title: "02 · Median Filter 5 × 5", bins: prep.hist_median, color: "#0369a1" },
     { title: "03 · Stretching P2–P98", bins: prep.hist_stretched, color: "#0d6e6e" },
   ];
@@ -669,8 +870,12 @@ function renderDumbbellDx(summary) {
   `;
 }
 
-// ---- NETWORK LOADERS ----
+// ---- DUAL-MODE DATA LOADERS (FASTAPI LOCAL OR VERCEL STATIC + ONNX) ----
 async function loadHealth() {
+  if (IS_STATIC) {
+    $("#device-text").textContent = navigator.gpu ? "Statis · ONNX WebGPU" : "Statis · ONNX WASM";
+    return;
+  }
   try {
     const r = await fetch("/api/health");
     const d = await r.json();
@@ -682,12 +887,47 @@ async function loadHealth() {
 
 async function loadSamples() {
   const dx = $("#dx-filter").value;
-  const q = $("#sample-search").value.trim();
-  const params = new URLSearchParams({ dx, limit: "60" });
-  if (q) params.set("q", q);
+  const q = $("#sample-search").value.trim().toUpperCase();
+  let data;
 
-  const res = await fetch(`/api/samples?${params.toString()}`);
-  const data = await res.json();
+  if (IS_STATIC) {
+    if (!state.staticSamplesCatalog) {
+      const res = await fetch("./data/samples.json");
+      state.staticSamplesCatalog = await res.json();
+      const allItems = state.staticSamplesCatalog.items;
+      const totalCurated = allItems.length;
+      $("#btn-toggle-gallery").innerHTML = `Galeri ${totalCurated} Sampel <span class="arrow">▾</span>`;
+      const lbl = document.querySelector("#gallery-drawer .sheet-label");
+      if (lbl) lbl.textContent = `Pilih dari ${totalCurated} Sampel Kurasi (Mewakili 7 Kategori Diagnosis HAM10000)`;
+
+      // Sync dropdown option counts to curated static catalog
+      const dxCounts = {};
+      allItems.forEach((it) => { dxCounts[it.dx] = (dxCounts[it.dx] || 0) + 1; });
+      const dxLabels = {
+        all: `Semua Kategori (${totalCurated})`,
+        nv: `nv — Melanocytic Nevi (${dxCounts.nv || 0})`,
+        mel: `mel — Melanoma (${dxCounts.mel || 0})`,
+        bkl: `bkl — Benign Keratosis (${dxCounts.bkl || 0})`,
+        bcc: `bcc — Basal Cell Carc. (${dxCounts.bcc || 0})`,
+        akiec: `akiec — Actinic Keratoses (${dxCounts.akiec || 0})`,
+        vasc: `vasc — Vascular Lesions (${dxCounts.vasc || 0})`,
+        df: `df — Dermatofibroma (${dxCounts.df || 0})`,
+      };
+      Array.from($("#dx-filter").options).forEach((opt) => {
+        if (dxLabels[opt.value]) opt.textContent = dxLabels[opt.value];
+      });
+    }
+    let items = state.staticSamplesCatalog.items;
+    if (dx && dx !== "all") items = items.filter((it) => it.dx === dx);
+    if (q) items = items.filter((it) => it.image_id.toUpperCase().includes(q) || it.lesion_id.toUpperCase().includes(q));
+    data = { presets: state.staticSamplesCatalog.presets, items };
+  } else {
+    const params = new URLSearchParams({ dx, limit: "60" });
+    if (q) params.set("q", q);
+    const res = await fetch(`/api/samples?${params.toString()}`);
+    data = await res.json();
+  }
+
   state.samples = data.items;
 
   const pGrid = $("#preset-grid");
@@ -705,11 +945,12 @@ async function loadSamples() {
   const strip = $("#sample-strip");
   strip.innerHTML = "";
   data.items.forEach((item) => {
+    const thumbSrc = IS_STATIC ? `./data/samples/${item.image_id}/rgb.jpg` : `/api/sample-thumb/${item.image_id}`;
     const el = document.createElement("div");
     el.className = "film-thumb" + (item.image_id === state.activeSampleId ? " active" : "");
     el.dataset.id = item.image_id;
     el.innerHTML = `
-      <img src="/api/sample-thumb/${item.image_id}" loading="lazy" alt="${item.image_id}" />
+      <img src="${thumbSrc}" loading="lazy" alt="${item.image_id}" />
       <div class="film-thumb-cap">
         <span>${item.image_id.replace("ISIC_", "")}</span>
         <strong>${item.dx}</strong>
@@ -729,7 +970,223 @@ function selectSample(imageId) {
   fetchPrediction();
 }
 
+function applyLoadedSampleToUI(d, w, h, rgbImg, rawObj, pipeSrcs) {
+  state.data = d;
+  syncBufferDims(w, h);
+  offRgbCtx.clearRect(0, 0, w, h);
+  offRgbCtx.drawImage(rgbImg, 0, 0, w, h);
+  state.raw = { w, h, ...rawObj, sweepCache: null };
+
+  $("#active-title").textContent = d.meta.image_id;
+  $("#active-dx").textContent = d.meta.dx;
+  $("#quick-facts").innerHTML = `
+    <span>Resolusi<strong>${w} × ${h}</strong></span>
+    <span>Ambang Otsu<strong>T = ${d.preprocessing.otsu_thresh}</strong></span>
+    <span>Luas Lesi GT<strong>${d.has_ground_truth ? d.gt_area_pct + "%" : "N/A"}</strong></span>
+  `;
+  $("#dossier-meta").innerHTML = `
+    <span>Lesion<strong>${d.meta.lesion_id}</strong></span>
+    <span>Subset<strong>${d.meta.subset}</strong></span>
+    <span>P2–P98<strong>${fmtId(d.preprocessing.p2, 1)}–${fmtId(d.preprocessing.p98, 0)}</strong></span>
+    <span>Seed<strong>${d.seed}</strong></span>
+  `;
+
+  $("#btn-style-error").disabled = !d.has_ground_truth;
+  if (!d.has_ground_truth && state.style === "error") setRenderStyle("overlay");
+
+  const p = d.preprocessing;
+  $("#prep-param-chips").innerHTML = `
+    <span>Citra<strong>${d.meta.image_id}</strong></span>
+    <span>Resolusi<strong>${w} × ${h}</strong></span>
+    <span>P2–P98<strong>${fmtId(p.p2, 1)}–${fmtId(p.p98, 0)}</strong></span>
+    <span>Otsu<strong>T = ${p.otsu_thresh}</strong></span>
+  `;
+  $("#pipe-orig").src = pipeSrcs.orig;
+  $("#pipe-gray").src = pipeSrcs.gray;
+  $("#pipe-median").src = pipeSrcs.median;
+  $("#pipe-stretched").src = pipeSrcs.stretched;
+  $("#pipe-otsu").src = pipeSrcs.otsu;
+  $("#pipe-masked").src = pipeSrcs.masked;
+  renderInteractiveHistograms(p);
+
+  recomputeAndDrawAll();
+}
+
+async function runStaticCustomUpload(customFile, customGt) {
+  $("#active-title").textContent = "Memproses (Browser ONNX)…";
+  $("#verdict-banner").innerHTML = "Menjalankan praproses PCD (Grayscale → Median 5×5 → Stretching P2–P98 → Otsu) di browser…";
+
+  const objUrl = URL.createObjectURL(customFile);
+  let rgbImg;
+  try {
+    rgbImg = await loadImageEl(objUrl);
+  } finally {
+    URL.revokeObjectURL(objUrl);
+  }
+
+  // Keep 100% native resolution for images <= 720px; proportionally cap only giant photos to avoid browser WASM OOM
+  let w = rgbImg.naturalWidth;
+  let h = rgbImg.naturalHeight;
+  let note = "";
+  const maxSide = Math.max(w, h);
+  if (maxSide > 720) {
+    const ratio = 600 / maxSide;
+    w = Math.max(32, Math.round(w * ratio));
+    h = Math.max(32, Math.round(h * ratio));
+    note = `(Skala proporsional 1:1 ke ${w}×${h} untuk batas memori browser).`;
+  }
+
+  const tmpCv = document.createElement("canvas");
+  tmpCv.width = w; tmpCv.height = h;
+  const tmpCtx = tmpCv.getContext("2d");
+  tmpCtx.drawImage(rgbImg, 0, 0, w, h);
+  const rgba = tmpCtx.getImageData(0, 0, w, h).data;
+  const origDataUrl = tmpCv.toDataURL("image/jpeg", 0.92);
+
+  let gtBin = null;
+  if (customGt) {
+    const gtUrl = URL.createObjectURL(customGt);
+    try {
+      gtBin = await loadGrayPngToU8(gtUrl, w, h, true);
+    } finally {
+      URL.revokeObjectURL(gtUrl);
+    }
+  }
+
+  const tO0 = performance.now();
+  const prep = jsPreprocessAndOtsu(rgba, w, h);
+  const otsuMs = performance.now() - tO0;
+
+  // Build masked RGB preview
+  const maskCv = document.createElement("canvas");
+  maskCv.width = w; maskCv.height = h;
+  const maskCtx = maskCv.getContext("2d");
+  const mImg = maskCtx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const o = i * 4;
+    if (prep.otsuBin[i]) {
+      mImg.data[o] = rgba[o]; mImg.data[o + 1] = rgba[o + 1]; mImg.data[o + 2] = rgba[o + 2]; mImg.data[o + 3] = 255;
+    } else {
+      mImg.data[o] = 0; mImg.data[o + 1] = 0; mImg.data[o + 2] = 0; mImg.data[o + 3] = 255;
+    }
+  }
+  maskCtx.putImageData(mImg, 0, 0);
+
+  // Run U-Net Normal ONNX in browser
+  $("#verdict-banner").innerHTML = "Memuat & menjalankan <strong>U-Net Normal (ONNX)</strong> langsung di browser…";
+  const normOut = await runOnnxUnet("normal", prep.stretched, w, h);
+
+  // Run U-Net Reverse ONNX in browser (with graceful fallback if mobile WASM heap runs tight)
+  $("#verdict-banner").innerHTML = `U-Net Normal selesai (${fmtId(normOut.ms, 0)} ms). Menjalankan <strong>U-Net Reverse (ONNX)</strong>…`;
+  let revProb = new Uint8Array(w * h);
+  let revMs = null;
+  try {
+    const revOut = await runOnnxUnet("reverse", prep.stretched, w, h);
+    revProb = revOut.probU8;
+    revMs = revOut.ms;
+  } catch (err) {
+    console.warn("U-Net Reverse ONNX skipped:", err);
+    note += " (U-Net Reverse dilewati karena batas RAM browser perangkat ini).";
+  }
+
+  if (state.seed !== 42) {
+    note += " (Mode unggahan browser menggunakan bobot ONNX Seed 42).";
+  }
+
+  const gtPx = gtBin ? gtBin.reduce((a, b) => a + b, 0) : null;
+  const d = {
+    meta: { image_id: customFile.name || "Unggahan Pengguna", lesion_id: "—", dx: "custom", subset: "upload (ONNX)" },
+    seed: "42 (ONNX)",
+    has_ground_truth: gtBin !== null,
+    gt_area_pixels: gtPx,
+    gt_area_pct: gtPx !== null ? Number((100 * gtPx / (w * h)).toFixed(2)) : null,
+    note: note.trim(),
+    preprocessing: {
+      orig_shape: `${w} × ${h}`,
+      p2: prep.p2,
+      p98: prep.p98,
+      otsu_thresh: prep.otsuT,
+      hist_gray: prep.hist_gray,
+      hist_median: prep.hist_median,
+      hist_stretched: prep.hist_stretched,
+    },
+    methods: {
+      otsu: { latency_ms: otsuMs },
+      normal: { latency_ms: normOut.ms },
+      reverse: { latency_ms: revMs },
+    },
+  };
+
+  const otsuMaskUrl = u8GrayToDataUrl(prep.otsuBin.map((v) => v * 255), w, h);
+  applyLoadedSampleToUI(
+    d, w, h, tmpCv,
+    { gt: gtBin, otsu: prep.otsuBin, probNorm: normOut.probU8, probRev: revProb },
+    {
+      orig: origDataUrl,
+      gray: u8GrayToDataUrl(prep.gray, w, h),
+      median: u8GrayToDataUrl(prep.median, w, h),
+      stretched: u8GrayToDataUrl(prep.stretched, w, h),
+      otsu: otsuMaskUrl,
+      masked: maskCv.toDataURL("image/jpeg", 0.9),
+    },
+  );
+}
+
 async function fetchPrediction(customFile = null, customGt = null) {
+  if (IS_STATIC) {
+    if (customFile) {
+      try {
+        await runStaticCustomUpload(customFile, customGt);
+      } catch (err) {
+        alert("Gagal memproses citra unggahan di browser: " + err.message);
+      }
+      return;
+    }
+
+    $("#active-title").textContent = "Memuat…";
+    const base = `./data/samples/${state.activeSampleId}`;
+    const metaRes = await fetch(`${base}/meta.json`);
+    const m = await metaRes.json();
+    const w = m.width, h = m.height;
+    const sKey = String(state.seed);
+
+    const [rgbImg, gtU8, otsuU8, probNormU8, probRevU8] = await Promise.all([
+      loadImageEl(`${base}/rgb.jpg`),
+      loadGrayPngToU8(`${base}/gt.png`, w, h, true),
+      loadGrayPngToU8(`${base}/otsu.png`, w, h, true),
+      loadGrayPngToU8(`${base}/prob_normal_s${sKey}.png`, w, h, false),
+      loadGrayPngToU8(`${base}/prob_reverse_s${sKey}.png`, w, h, false),
+    ]);
+
+    const d = {
+      meta: m.meta,
+      seed: state.seed,
+      has_ground_truth: m.has_ground_truth,
+      gt_area_pixels: m.gt_area_pixels,
+      gt_area_pct: m.gt_area_pct,
+      preprocessing: m.preprocessing,
+      methods: {
+        otsu: { latency_ms: m.latencies_ms.otsu },
+        normal: { latency_ms: m.latencies_ms.normal[sKey] },
+        reverse: { latency_ms: m.latencies_ms.reverse[sKey] },
+      },
+    };
+    applyLoadedSampleToUI(
+      d, w, h, rgbImg,
+      { gt: gtU8, otsu: otsuU8, probNorm: probNormU8, probRev: probRevU8 },
+      {
+        orig: `${base}/rgb.jpg`,
+        gray: `${base}/gray.jpg`,
+        median: `${base}/median.jpg`,
+        stretched: `${base}/stretched.jpg`,
+        otsu: `${base}/otsu.png`,
+        masked: `${base}/masked.jpg`,
+      },
+    );
+    return;
+  }
+
+  // ---- LOCAL FASTAPI MODE ----
   $("#active-title").textContent = "Memproses…";
   const fd = new FormData();
   if (customFile) {
@@ -748,68 +1205,30 @@ async function fetchPrediction(customFile = null, customGt = null) {
     return;
   }
   const d = await res.json();
-  state.data = d;
+  const w = d.raw_native.width, h = d.raw_native.height;
+  const rgbImg = await loadImageEl(d.input_rgb_b64);
 
-  const w = d.raw_native.width;
-  const h = d.raw_native.height;
-  syncBufferDims(w, h);
-
-  const rgbImg = new Image();
-  rgbImg.onload = () => {
-    offRgbCtx.clearRect(0, 0, w, h);
-    offRgbCtx.drawImage(rgbImg, 0, 0, w, h);
-
-    state.raw = {
-      w,
-      h,
+  applyLoadedSampleToUI(
+    d, w, h, rgbImg,
+    {
       gt: decodeB64U8(d.raw_native.gt_u8_b64),
       otsu: decodeB64U8(d.raw_native.otsu_u8_b64),
       probNorm: decodeB64U8(d.raw_native.prob_norm_u8_b64),
       probRev: decodeB64U8(d.raw_native.prob_rev_u8_b64),
-      sweepCache: null,
-    };
-
-    $("#active-title").textContent = d.meta.image_id;
-    $("#active-dx").textContent = d.meta.dx;
-    $("#quick-facts").innerHTML = `
-      <span>Resolusi<strong>${w} × ${h}</strong></span>
-      <span>Ambang Otsu<strong>T = ${d.preprocessing.otsu_thresh}</strong></span>
-      <span>Luas Lesi GT<strong>${d.has_ground_truth ? d.gt_area_pct + "%" : "N/A"}</strong></span>
-    `;
-    $("#dossier-meta").innerHTML = `
-      <span>Lesion<strong>${d.meta.lesion_id}</strong></span>
-      <span>Subset<strong>${d.meta.subset}</strong></span>
-      <span>P2–P98<strong>${fmtId(d.preprocessing.p2, 1)}–${fmtId(d.preprocessing.p98, 0)}</strong></span>
-      <span>Seed<strong>${d.seed}</strong></span>
-    `;
-
-    $("#btn-style-error").disabled = !d.has_ground_truth;
-    if (!d.has_ground_truth && state.style === "error") {
-      setRenderStyle("overlay");
-    }
-
-    const p = d.preprocessing;
-    $("#prep-param-chips").innerHTML = `
-      <span>Citra<strong>${d.meta.image_id}</strong></span>
-      <span>Resolusi<strong>${w} × ${h}</strong></span>
-      <span>P2–P98<strong>${fmtId(p.p2, 1)}–${fmtId(p.p98, 0)}</strong></span>
-      <span>Otsu<strong>T = ${p.otsu_thresh}</strong></span>
-    `;
-    $("#pipe-orig").src = p.orig_rgb_b64;
-    $("#pipe-gray").src = p.gray_b64;
-    $("#pipe-median").src = p.median_b64;
-    $("#pipe-stretched").src = p.stretched_b64;
-    $("#pipe-otsu").src = d.methods.otsu.mask_b64;
-    $("#pipe-masked").src = p.otsu_masked_b64;
-    renderInteractiveHistograms(p);
-
-    recomputeAndDrawAll();
-  };
-  rgbImg.src = d.input_rgb_b64;
+    },
+    {
+      orig: d.preprocessing.orig_rgb_b64,
+      gray: d.preprocessing.gray_b64,
+      median: d.preprocessing.median_b64,
+      stretched: d.preprocessing.stretched_b64,
+      otsu: d.methods.otsu.mask_b64,
+      masked: d.preprocessing.otsu_masked_b64,
+    },
+  );
 }
 
 async function loadBenchmarkTab() {
-  const res = await fetch("/api/summary");
+  const res = await fetch(IS_STATIC ? "./data/summary.json" : "/api/summary");
   state.summaryData = await res.json();
   const s = state.summaryData.summary;
   const otsu = s.otsu;
@@ -880,7 +1299,6 @@ $$(".nav-pill").forEach((btn) => {
   });
 });
 
-// Unified Single-Active Expandable Option Drawers (ultra clean!)
 $$("#drawer-triggers .opt-pill").forEach((btn) => {
   btn.addEventListener("click", () => {
     const key = btn.dataset.drawer;
@@ -893,7 +1311,6 @@ $$("#drawer-triggers .opt-pill").forEach((btn) => {
   });
 });
 
-// Collapsible Gallery
 $("#btn-toggle-gallery").addEventListener("click", () => {
   const drawer = $("#gallery-drawer");
   const btn = $("#btn-toggle-gallery");
@@ -902,7 +1319,6 @@ $("#btn-toggle-gallery").addEventListener("click", () => {
   btn.setAttribute("aria-expanded", String(isOpen));
 });
 
-// Collapsible Histograms in Tab 2
 $("#btn-toggle-hist").addEventListener("click", () => {
   const isOpen = $("#hist-drawer").classList.toggle("hidden") === false;
   $("#btn-toggle-hist").classList.toggle("open", isOpen);
@@ -911,7 +1327,6 @@ $("#btn-toggle-hist").addEventListener("click", () => {
   }
 });
 
-// Sub-panels inside Tab 3 (Benchmark)
 $$("#bench-subnav .seg-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     $$("#bench-subnav .seg-btn").forEach((b) => b.classList.remove("active"));
@@ -986,6 +1401,12 @@ $$("#seed-selector .seed-btn").forEach((b) => {
     b.classList.add("active");
     state.seed = Number(b.dataset.seed);
     updateGroupBadges();
+    if (IS_STATIC && state.pendingFile) {
+      $("#verdict-banner").innerHTML =
+        `Citra unggahan pada mode statis diproses menggunakan model <strong>ONNX Seed 42</strong>. ` +
+        `Pilih sampel galeri untuk membandingkan Seed 42, 123, dan 2026.`;
+      return;
+    }
     fetchPrediction(state.pendingFile, state.pendingGtFile);
   });
 });

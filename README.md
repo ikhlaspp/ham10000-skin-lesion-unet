@@ -44,17 +44,20 @@ Proyek ini membandingkan **Threshold Otsu**, **U-Net Normal** (`1.940.817` param
 │   ├── audit_and_split.py                 # Audit 10.015 pasangan & StratifiedGroupKFold 80:10:10
 │   ├── train_and_eval.py                  # Training 50 epoch x 3 seed & evaluasi akhir
 │   └── generate_figures.py                # Generator 11 figur laporan & presentasi (600x450)
-├── scripts/                               # Generator dokumen/notebook & aset logo
+├── scripts/                               # Generator dokumen/notebook, build statis, & aset logo
 │   ├── build_final_report.py
 │   ├── build_presentation.py
 │   ├── build_notebook.py
 │   ├── build_colab_noresize_notebook.py
+│   ├── build_static.py                    # Generator dist/ (aset statis + model ONNX browser)
 │   ├── export_pdf.ps1
 │   └── assets/upn_logo.jpg
-├── web/                                   # Aplikasi Web DermaScope (FastAPI + UI Editorial)
+├── web/                                   # Aplikasi Web DermaScope (FastAPI lokal + sumber frontend)
 │   ├── app.py
 │   └── static/ (index.html, styles.css, app.js)
+├── dist/                                  # Output statis siap deploy ke Vercel Free (+ ONNX Web)
 ├── outputs/                               # 6 checkpoint .pt, ringkasan evaluasi JSON/CSV, & 11 figur
+├── vercel.json                            # Konfigurasi Vercel Static Hosting (outputDirectory: dist)
 ├── run_web.bat
 ├── requirements.txt
 └── .gitignore
@@ -77,3 +80,24 @@ Proyek ini membandingkan **Threshold Otsu**, **U-Net Normal** (`1.940.817` param
    ```
    Buka `http://127.0.0.1:8000` di browser.
 4. **Latih Ulang di Cloud GPU:** Unggah `notebooks/Colab_HAM10000_NoResize_450x600.ipynb` ke Google Colab (A100/L4 GPU) dan jalankan seluruh sel.
+
+---
+
+## Deploy Gratis ke Vercel (Mode Statis + ONNX di Browser)
+
+Repositori ini telah dilengkapi `vercel.json` dan folder `dist/` siap tayang sehingga dapat di-deploy **100% gratis di Vercel Hobby (Free)** tanpa backend Python:
+
+- **27 Sampel Kurasi HAM10000** (seluruh 7 kategori `dx` + 4 preset utama) diprakomputasi pada resolusi asli `600 × 450` di semua 3 seed (`42, 123, 2026`) untuk perbandingan 60 FPS instan.
+- **Tab Hasil Riset** memuat data penuh evaluasi 1.017 citra uji, kurva 50 epoch interaktif, dan grafik 7 kategori diagnosis dari `dist/data/summary.json`.
+- **Unggah Citra Mandiri (`+ Unggah Citra`)** tetap berfungsi langsung di browser pengguna (tanpa server) melalui praproses PCD JavaScript + **ONNX Runtime Web** (`dist/models/unet_normal_seed42.onnx` & `unet_reverse_seed42.onnx`).
+
+### Langkah Deploy ke Vercel
+1. Push repositori ini ke GitHub (pastikan folder `dist/` dan `vercel.json` ikut ter-commit).
+2. Buka [vercel.com](https://vercel.com) → **Add New Project** → pilih repositori GitHub ini.
+3. Klik **Deploy** (Vercel otomatis membaca `vercel.json`: `"framework": null`, `"outputDirectory": "dist"` tanpa perlu perintah build tambahan).
+
+### Membangun Ulang `dist/` Secara Lokal (Opsional)
+Jika UI di `web/static/` atau model di `outputs/` diperbarui, jalankan:
+```bash
+python scripts/build_static.py
+```
