@@ -1,8 +1,11 @@
 """
-Build static Vercel-ready bundle into dist/ (mirroring gis-puskesmas static export pattern).
-- Exports dynamic-shape ONNX models (seed 42 Normal & Reverse) for browser-side custom upload inference.
-- Precomputes 28 representative HAM10000 specimens (4 presets + all 7 dx classes) across all 3 seeds
-  so the web app runs 100% statically on Vercel Free with instant 60 FPS interactivity.
+Build static Vercel-ready HYBRID bundle into dist/ for ALL 1,017 HAM10000 test images:
+- Exports dynamic-shape ONNX models (seed 42 Normal & Reverse) for live browser inference.
+- Exports ALL 1,017 locked test images (native 600x450 JPEG Q85, zero resize) + lossless GT masks
+  into dist/data/img/ and dist/data/gt/ (~40 MB total, 2,034 files).
+- Precomputes the 4 key showcase presets across all 3 seeds (42, 123, 2026) into dist/data/precomputed/
+  so initial page load and preset switching are instant (0 ms wait), while the remaining 1,013 test
+  images run exact PCD preprocessing + ONNX U-Net Normal & Reverse live in the browser with real GT.
 """
 import json
 import shutil
@@ -23,7 +26,6 @@ sys.path.insert(0, str(ROOT_DIR / "src"))
 
 from config import (
     CHECKPOINTS_DIR,
-    DX_CLASSES,
     IMG_DIR,
     MASK_DIR,
     NATIVE_H,
@@ -38,7 +40,9 @@ from preprocess import load_mask_validated, otsu_segment, preprocess_bgr_image, 
 WEB_STATIC_DIR = ROOT_DIR / "web" / "static"
 DIST_DIR = ROOT_DIR / "dist"
 DATA_OUT = DIST_DIR / "data"
-SAMPLES_OUT = DATA_OUT / "samples"
+IMG_OUT = DATA_OUT / "img"
+GT_OUT = DATA_OUT / "gt"
+PRECOMP_OUT = DATA_OUT / "precomputed"
 MODELS_OUT = DIST_DIR / "models"
 
 
@@ -136,7 +140,7 @@ def build_summary_json():
         "summary": summary,
         "visual_samples": vis_samples,
         "curves": curves,
-        "device": "Static + ONNX Web",
+        "device": "Static Hybrid + ONNX Web",
     }
     with open(DATA_OUT / "summary.json", "w", encoding="utf-8") as f:
         json.dump(payload, f, separators=(",", ":"), ensure_ascii=False)
@@ -144,45 +148,51 @@ def build_summary_json():
     return vis_samples
 
 
-def select_curated_specimens(manifest_df: pd.DataFrame, vis_samples: list) -> list:
-    """Pick 28 representative specimens: 4 presets + stratified picks across all 7 dx classes."""
-    vis_by_rank = {s["rank"]: s for s in vis_samples}
-    presets_ids = [
-        vis_by_rank["terburuk"]["image_id"],
-        vis_by_rank["median"]["image_id"],
-        vis_by_rank["terbaik"]["image_id"],
-        "ISIC_0024306",
-    ]
-    selected = list(dict.fromkeys(presets_ids))
-
-    df_norm = pd.read_csv(RESULTS_DIR / "unet_normal_seed42_per_image.csv")
-    quotas = {"nv": 6, "mel": 4, "bkl": 4, "bcc": 4, "akiec": 2, "vasc": 2, "df": 2}
-
-    for cls in DX_CLASSES:
-        sub = df_norm[df_norm["dx"] == cls].sort_values("dice").reset_index(drop=True)
-        q = quotas.get(cls, 2)
-        if len(sub) == 0:
-            continue
-        # Sample evenly from 15th to 95th percentile so users see varied difficulty per class
-        positions = np.linspace(int(len(sub) * 0.15), max(0, len(sub) - 1), q, dtype=int)
-        for pos in positions:
-            iid = str(sub.iloc[int(pos)]["image_id"])
-            if iid not in selected:
-                selected.append(iid)
-
-    return selected
-
-
-def export_curated_samples(vis_samples: list):
+def export_all_test_images_and_presets(vis_samples: list):
     manifest_df = pd.read_csv(OUTPUT_DIR / "manifest_split.csv")
+    test_df = manifest_df[manifest_df["subset"] == "test"].reset_index(drop=True)
     by_id = manifest_df.set_index("image_id").to_dict(orient="index")
-    curated_ids = select_curated_specimens(manifest_df, vis_samples)
 
+    # Precompute 4 key showcase presets (all 3 seeds) for instant load on entry
+    vis_by_rank = {s["rank"]: s for s in vis_samples}
+    presets = [
+        {"image_id": vis_by_rank["terburuk"]["image_id"], "dx": vis_by_rank["terburuk"]["dx"], "label": f"Terburuk · {vis_by_rank['terburuk']['dx']}"},
+        {"image_id": vis_by_rank["median"]["image_id"], "dx": vis_by_rank["median"]["dx"], "label": f"Median · {vis_by_rank['median']['dx']}"},
+        {"image_id": vis_by_rank["terbaik"]["image_id"], "dx": vis_by_rank["terbaik"]["dx"], "label": f"Terbaik · {vis_by_rank['terbaik']['dx']}"},
+        {"image_id": "ISIC_0024306", "dx": "bkl", "label": "Praproses · bkl"},
+    ]
+    preset_ids = list(dict.fromkeys([p["image_id"] for p in presets]))
+    preset_set = set(preset_ids)
+
+    # All IDs to export RGB + GT: entire 1,017 locked test set + any preset outside test (ISIC_0024306)
+    export_ids = list(test_df["image_id"].astype(str))
+    for pid in preset_ids:
+        if pid not in set(export_ids):
+            export_ids.append(pid)
+
+    print(f"  [DATASET] Mengekspor {len(export_ids)} pasangan RGB (600x450 Q85) + GT PNG lossless...", flush=True)
+    gt_px_map = {}
+    for idx, image_id in enumerate(export_ids, 1):
+        bgr = cv2.imread(str(IMG_DIR / f"{image_id}.jpg"), cv2.IMREAD_COLOR)
+        assert bgr is not None and bgr.shape[:2] == (NATIVE_H, NATIVE_W), f"Dimensi tak terduga: {image_id}"
+        m_gray, _, _ = load_mask_validated(MASK_DIR / f"{image_id}_segmentation.png")
+        gt_bin = preprocess_mask(m_gray)
+        gt_px_map[image_id] = int(gt_bin.sum())
+
+        cv2.imwrite(str(IMG_OUT / f"{image_id}.jpg"), bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        cv2.imwrite(str(GT_OUT / f"{image_id}.png"), (gt_bin * 255).astype(np.uint8), [int(cv2.IMWRITE_PNG_COMPRESSION), 9])
+        if idx % 200 == 0 or idx == len(export_ids):
+            print(f"    Diekspor {idx}/{len(export_ids)} citra + GT...", flush=True)
+
+    img_mb = sum(p.stat().st_size for p in IMG_OUT.glob("*.jpg")) / (1024 * 1024)
+    gt_mb = sum(p.stat().st_size for p in GT_OUT.glob("*.png")) / (1024 * 1024)
+    print(f"  [DATASET] Selesai: img/ = {img_mb:.2f} MB | gt/ = {gt_mb:.2f} MB", flush=True)
+
+    # Precompute 4 presets across all 3 seeds on GPU
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
-    print(f"  [SAMPLES] Memproses {len(curated_ids)} sampel kurasi × 3 seed pada {device}...", flush=True)
+    print(f"  [PRESETS] Memprakomputasi {len(preset_ids)} preset utama × 3 seed pada {device}...", flush=True)
 
-    # Load all 6 models once for fast batch export
     models = {}
     for variant in ["normal", "reverse"]:
         for seed in TRAIN_SEEDS:
@@ -194,7 +204,6 @@ def export_curated_samples(vis_samples: list):
             m.eval()
             models[(variant, seed)] = m
 
-    # Warmup GPU
     with torch.no_grad():
         dummy = torch.zeros(1, 1, NATIVE_H, NATIVE_W, device=device)
         if device.type == "cuda":
@@ -205,9 +214,8 @@ def export_curated_samples(vis_samples: list):
     if device.type == "cuda":
         torch.cuda.synchronize()
 
-    items_list = []
-    for idx, image_id in enumerate(curated_ids, 1):
-        s_dir = SAMPLES_OUT / image_id
+    for image_id in preset_ids:
+        s_dir = PRECOMP_OUT / image_id
         s_dir.mkdir(parents=True, exist_ok=True)
 
         bgr = cv2.imread(str(IMG_DIR / f"{image_id}.jpg"), cv2.IMREAD_COLOR)
@@ -223,16 +231,12 @@ def export_curated_samples(vis_samples: list):
         masked_bgr = bgr.copy()
         masked_bgr[otsu_bin == 0] = 0
 
-        # Save compact visual plates (JPEG Q86-88 + crisp lossless binary/prob PNGs)
-        cv2.imwrite(str(s_dir / "rgb.jpg"), bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
         cv2.imwrite(str(s_dir / "gray.jpg"), prep["gray"], [int(cv2.IMWRITE_JPEG_QUALITY), 86])
         cv2.imwrite(str(s_dir / "median.jpg"), prep["median"], [int(cv2.IMWRITE_JPEG_QUALITY), 86])
         cv2.imwrite(str(s_dir / "stretched.jpg"), prep["stretched"], [int(cv2.IMWRITE_JPEG_QUALITY), 86])
         cv2.imwrite(str(s_dir / "masked.jpg"), masked_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 86])
-        cv2.imwrite(str(s_dir / "gt.png"), (gt_bin * 255).astype(np.uint8), [int(cv2.IMWRITE_PNG_COMPRESSION), 9])
         cv2.imwrite(str(s_dir / "otsu.png"), (otsu_bin * 255).astype(np.uint8), [int(cv2.IMWRITE_PNG_COMPRESSION), 9])
 
-        # Precompute all 3 seeds for both Normal and Reverse
         x_in = torch.from_numpy((prep["stretched"].astype(np.float32) / 255.0)[None, None]).to(device)
         if device.type == "cuda":
             x_in = x_in.to(memory_format=torch.channels_last)
@@ -285,33 +289,41 @@ def export_curated_samples(vis_samples: list):
         with open(s_dir / "meta.json", "w", encoding="utf-8") as f:
             json.dump(sample_meta, f, separators=(",", ":"), ensure_ascii=False)
 
-        items_list.append({
-            "image_id": image_id,
-            "lesion_id": str(row["lesion_id"]),
-            "dx": str(row["dx"]),
-            "subset": str(row["subset"]),
-            "gt_pixels": gt_px,
-            "otsu_thresh": int(otsu_thresh),
-        })
-        if idx % 7 == 0 or idx == len(curated_ids):
-            print(f"    Diekspor {idx}/{len(curated_ids)} sampel...", flush=True)
+    # Build full 1,017 test catalog JSON
+    otsu_csv = RESULTS_DIR / "otsu_per_image.csv"
+    otsu_map = {}
+    if otsu_csv.exists():
+        odf = pd.read_csv(otsu_csv)
+        if "otsu_thresh" in odf.columns:
+            otsu_map = dict(zip(odf["image_id"].astype(str), odf["otsu_thresh"].astype(int)))
 
-    vis_by_rank = {s["rank"]: s for s in vis_samples}
-    presets = [
-        {"image_id": vis_by_rank["terburuk"]["image_id"], "dx": vis_by_rank["terburuk"]["dx"], "label": f"Terburuk · {vis_by_rank['terburuk']['dx']}"},
-        {"image_id": vis_by_rank["median"]["image_id"], "dx": vis_by_rank["median"]["dx"], "label": f"Median · {vis_by_rank['median']['dx']}"},
-        {"image_id": vis_by_rank["terbaik"]["image_id"], "dx": vis_by_rank["terbaik"]["dx"], "label": f"Terbaik · {vis_by_rank['terbaik']['dx']}"},
-        {"image_id": "ISIC_0024306", "dx": "bkl", "label": "Praproses · bkl"},
-    ]
+    items_list = []
+    for _, r in test_df.iterrows():
+        iid = str(r["image_id"])
+        items_list.append({
+            "image_id": iid,
+            "lesion_id": str(r["lesion_id"]),
+            "dx": str(r["dx"]),
+            "subset": "test",
+            "gt_pixels": gt_px_map[iid],
+            "otsu_thresh": otsu_map.get(iid, 0),
+            "precomputed": iid in preset_set,
+        })
+
     samples_payload = {
         "total_matching": len(items_list),
-        "total_test_dataset": 1017,
+        "total_test_dataset": len(items_list),
+        "precomputed_ids": preset_ids,
         "items": items_list,
         "presets": presets,
     }
     with open(DATA_OUT / "samples.json", "w", encoding="utf-8") as f:
         json.dump(samples_payload, f, separators=(",", ":"), ensure_ascii=False)
-    print(f"  [JSON] data/samples.json ({len(items_list)} sampel kurasi)", flush=True)
+    print(
+        f"  [JSON] data/samples.json ({len(items_list)} citra uji penuh | "
+        f"{(DATA_OUT / 'samples.json').stat().st_size / 1024:.1f} KB)",
+        flush=True,
+    )
 
 
 def copy_frontend_assets():
@@ -331,16 +343,16 @@ def copy_frontend_assets():
 
 def main():
     t0 = time.perf_counter()
-    print("=== MEMBANGUN BUNDLE STATIS VERCEL + ONNX (dist/) ===", flush=True)
+    print("=== MEMBANGUN BUNDLE STATIS HYBRID (1.017 CITRA UJI + ONNX) ===", flush=True)
     if DIST_DIR.exists():
         shutil.rmtree(DIST_DIR)
-    for d in (DIST_DIR, DATA_OUT, SAMPLES_OUT, MODELS_OUT):
+    for d in (DIST_DIR, DATA_OUT, IMG_OUT, GT_OUT, PRECOMP_OUT, MODELS_OUT):
         d.mkdir(parents=True, exist_ok=True)
 
     copy_frontend_assets()
     vis_samples = build_summary_json()
     export_onnx_models()
-    export_curated_samples(vis_samples)
+    export_all_test_images_and_presets(vis_samples)
 
     total_bytes = sum(p.stat().st_size for p in DIST_DIR.rglob("*") if p.is_file())
     n_files = sum(1 for p in DIST_DIR.rglob("*") if p.is_file())

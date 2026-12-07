@@ -87,7 +87,9 @@ Proyek ini membandingkan **Threshold Otsu**, **U-Net Normal** (`1.940.817` param
 
 Repositori ini telah dilengkapi `vercel.json` dan folder `dist/` siap tayang sehingga dapat di-deploy **100% gratis di Vercel Hobby (Free)** tanpa backend Python:
 
-- **27 Sampel Kurasi HAM10000** (seluruh 7 kategori `dx` + 4 preset utama) diprakomputasi pada resolusi asli `600 × 450` di semua 3 seed (`42, 123, 2026`) untuk perbandingan 60 FPS instan.
+- **Seluruh `1.017` Citra Uji HAM10000 (Arsitektur Hybrid, Resolusi Asli `600 × 450`):**
+  - 4 preset utama (*Terburuk, Median, Terbaik, Praproses*) diprakomputasi penuh pada semua 3 seed (`42, 123, 2026`) sehingga tampil instan saat dibuka.
+  - Seluruh `1.017` citra uji (`dist/data/img/`) beserta *ground truth* aslinya (`dist/data/gt/`) tersedia di galeri penuh (`nv 684`, `mel 111`, `bkl 104`, `bcc 60`, `akiec 31`, `vasc 15`, `df 12`) dan diproses langsung di browser lewat praproses PCD JavaScript + **ONNX Runtime Web** (`unet_normal_seed42.onnx` & `unet_reverse_seed42.onnx`).
 - **Tab Hasil Riset** memuat data penuh evaluasi 1.017 citra uji, kurva 50 epoch interaktif, dan grafik 7 kategori diagnosis dari `dist/data/summary.json`.
 - **Unggah Citra Mandiri (`+ Unggah Citra`)** tetap berfungsi langsung di browser pengguna (tanpa server) melalui praproses PCD JavaScript + **ONNX Runtime Web** (`dist/models/unet_normal_seed42.onnx` & `unet_reverse_seed42.onnx`).
 

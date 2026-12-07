@@ -683,6 +683,24 @@ body {
   color: var(--ink-2);
 }
 .film-thumb-cap strong { color: var(--ink); text-transform: uppercase; }
+.film-more-btn {
+  flex: 0 0 112px;
+  border: 1.5px dashed var(--rule-strong);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--teal);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 6px;
+}
+.film-more-btn:hover { background: var(--teal-soft); border-color: var(--teal); }
+.film-more-btn span { font-size: 10.5px; color: var(--ink-3); font-family: var(--font-mono); }
 
 .drawer-3col {
   display: grid;
